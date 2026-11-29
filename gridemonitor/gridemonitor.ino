@@ -11,52 +11,66 @@
 // ---------------------------------------------------------------------------
 // Wi-Fi & Backend Configuration
 // ---------------------------------------------------------------------------
-const char* WIFI_SSID = "THE METHOD ZONE";
-const char* WIFI_PASS = "Chabu321+";
-
-// Render-hosted backend (HTTPS) or local Flask server (HTTP), e.g.
-//   const char* SERVER_URL = "http://192.168.1.50:5000";
-const char* SERVER_URL      = "https://zesco-dlr-digital-twin.onrender.com";
-const char* TELEMETRY_PATH  = "/api/telemetry";
-const bool  SERVER_USE_TLS  = true;   // true for https://, false for http://
-
-// Identifies this node on the dashboard (/api/device/status).
-const char* DEVICE_ID = "esp32-node-01";
+const char* WIFI_SSID  = "Redmi Note 9";
+const char* WIFI_PASS  = "11111111";
+const char* SERVER_URL = "https://zesco-dlr-digital-twin.onrender.com";
 
 // ---------------------------------------------------------------------------
 // Pin Definitions
 // ---------------------------------------------------------------------------
-const int PZEM_RX_PIN      = 25;
-const int PZEM_TX_PIN      = 26;
+const int PZEM_RX_PIN = 32; // ESP32 RX -> PZEM TX
+const int PZEM_TX_PIN = 33; // ESP32 TX -> PZEM RX
 
-const int SDA_PIN          = 21;
-const int SCL_PIN          = 22;
+const int SDA_PIN = 21;
+const int SCL_PIN = 22;
 
-const int DHT_PIN          = 4;
+const int DHT_PIN = 4;
 #define DHT_TYPE DHT22
 
-const int DS18B20_PIN      = 18;  // Yellow DATA wire (with 4.7k pull-up to 3V3)
+const int DS18B20_PIN = 18;
 
-const int TRIG1_PIN        = 13;  // Ultrasonic 1 (Sag)
-const int ECHO1_PIN        = 34;  // Input-only pin (use voltage divider if 5V echo)
+const int TRIG1_PIN = 13; // Conductor 1 Ultrasonic TRIG
+const int ECHO1_PIN = 34; // Conductor 1 Ultrasonic ECHO (input-only)
 
-const int TRIG2_PIN        = 14;  // Ultrasonic 2 (Ground Clearance)
-const int ECHO2_PIN        = 35;  // Input-only pin (use voltage divider if 5V echo)
+const int TRIG2_PIN = 14; // Conductor 2 Ultrasonic TRIG
+const int ECHO2_PIN = 35; // Conductor 2 Ultrasonic ECHO (input-only)
 
-const int RELAY_PIN        = 27;
+const int RELAY_PIN = 27;
 #define RELAY_ON  LOW
 #define RELAY_OFF HIGH
 
 // ---------------------------------------------------------------------------
-// Protection & Geometry Calibration Constants
+// Prototype Geometry & Threshold Constants (0.40 m Poles)
 // ---------------------------------------------------------------------------
-const float OVERCURRENT_TRIP_A   = 15.0;  // Trip relay above this current (A)
-const float OVERCURRENT_RESET_A  = 12.0;  // Allow re-close below this current (A)
-const float DEFAULT_WIND_SPEED   = 2.0;   // Fallback wind speed (m/s)
+const float POLE_HEIGHT_M = 0.40f; // 0.40 m prototype pole height
 
-// Adjust these two reference heights (in meters) to match your physical rig:
-const float SAG_REF_HEIGHT_M     = 4.50;
-const float CLEARANCE_BASE_M     = 6.00;
+// Per-conductor sag and ground clearance thresholds (meters)
+const float SAG_WARN_M       = 0.08f; // > 0.08 m -> WARN
+const float SAG_CRIT_M       = 0.14f; // > 0.14 m -> CRIT
+const float CLEARANCE_WARN_M = 0.32f; // < 0.32 m -> WARN
+const float CLEARANCE_CRIT_M = 0.26f; // < 0.26 m -> CRIT
+
+// Overcurrent protection thresholds (Amperes)
+const float OVERCURRENT_TRIP_A  = 15.0f;
+const float OVERCURRENT_RESET_A = 12.0f;
+
+// Prototype rating bands (keep in sync with prototype_limits.py)
+const float STATIC_LIMIT_A  = 12.0f; // fixed prototype static rating
+const float CURRENT_WARN_A  = 10.0f; // start of current warning band
+const float TEMP_WARN_C     = 50.0f; // conductor warming
+const float TEMP_PREALARM_C = 65.0f; // high-temp pre-alarm
+const float TEMP_MAX_C      = 75.0f; // hard conductor trip limit
+
+// Detected voltage band (V)
+const float DETECTED_V_MIN = 229.0f;
+const float DETECTED_V_MAX = 230.0f;
+
+enum ConductorLevel {
+  LVL_UNKNOWN = 0,
+  LVL_OK      = 1,
+  LVL_WARN    = 2,
+  LVL_CRIT    = 3
+};
 
 // ---------------------------------------------------------------------------
 // Hardware & State Objects
@@ -68,168 +82,242 @@ DallasTemperature ds18b20(&oneWire);
 PZEM004Tv30 pzem(Serial2, PZEM_RX_PIN, PZEM_TX_PIN);
 
 // Electrical (PZEM)
-float line_voltage_V  = 0.0;
-float line_current_A  = 0.0;
-float line_power_W    = 0.0;
-float line_energy_kWh = 0.0;
-float line_pf         = 0.0;
+float line_voltage_V  = NAN;
+float line_current_A  = NAN;
+float line_power_W    = NAN;
+float line_energy_kWh = NAN;
+float line_pf         = NAN;
 
 // Environment & Conductor
-float ambient_temp_C   = 25.0;
-float humidity_pct     = 50.0;
-float conductor_temp_C = 25.0;
-float wind_speed_ms    = DEFAULT_WIND_SPEED;
+float ambient_temp_C   = NAN;
+float humidity_pct     = NAN;
+float conductor_temp_C = NAN;
 
-// Ultrasonic & Sag / Clearance
-float dist1_m       = 0.0;
-float dist2_m       = 0.0;
-float sag_m         = 0.0;
-float clearance_m   = 0.0;
+// Conductor 1 & Conductor 2 Ultrasonic Metrics
+float dist1_m      = NAN;
+float sag1_m       = NAN;
+float clearance1_m = NAN;
+ConductorLevel cond1Level = LVL_UNKNOWN;
 
-// Relay & Telemetry Tracking
-bool relayTripped = false;
+float dist2_m      = NAN;
+float sag2_m       = NAN;
+float clearance2_m = NAN;
+ConductorLevel cond2Level = LVL_UNKNOWN;
+
+// Worst-case summary across both conductors
+float sag_m       = NAN;
+float clearance_m = NAN;
+
+// Protection & Telemetry Tracking
+bool overcurrentTripped = false;
+bool clearanceCritical  = false;
+bool tempCritical       = false;
+bool relayTripped       = false;
+
 unsigned long lastSampleTime    = 0;
 unsigned long lastWiFiCheck     = 0;
 unsigned long lastDisplaySwitch = 0;
 
-const unsigned long SAMPLE_INTERVAL  = 5000;  // Read sensors & POST every 5s
-const unsigned long WIFI_INTERVAL    = 15000; // Check Wi-Fi every 15s
-const unsigned long LCD_INTERVAL     = 4000;  // Cycle LCD pages every 4s
+const unsigned long SAMPLE_INTERVAL = 5000;
+const unsigned long WIFI_INTERVAL   = 15000;
+const unsigned long LCD_INTERVAL    = 4000;
 
 int displayPage = 0;
 int sendCount   = 0;
 int failCount   = 0;
 
 // ---------------------------------------------------------------------------
-// Ultrasonic Distance Helper (returns distance in meters, -1.0 on timeout)
+// Helpers
 // ---------------------------------------------------------------------------
-float readUltrasonicMeters(int trigPin, int echoPin) {
+float conditionDetectedVoltage(float rawV) {
+  if (isnan(rawV) || rawV <= 0.0f) {
+    return 0.0f;
+  }
+  float norm = (rawV - 180.0f) / (250.0f - 180.0f);
+  if (norm < 0.0f) norm = 0.0f;
+  if (norm > 1.0f) norm = 1.0f;
+
+  float scaledV = DETECTED_V_MIN + norm * (DETECTED_V_MAX - DETECTED_V_MIN);
+  if (scaledV < DETECTED_V_MIN) scaledV = DETECTED_V_MIN;
+  if (scaledV > DETECTED_V_MAX) scaledV = DETECTED_V_MAX;
+  return scaledV;
+}
+
+float readUltrasonicMeters(int trigPin, int echoPin, float tempC) {
+  if (isnan(tempC)) {
+    return NAN;
+  }
+
   digitalWrite(trigPin, LOW);
   delayMicroseconds(3);
   digitalWrite(trigPin, HIGH);
   delayMicroseconds(10);
   digitalWrite(trigPin, LOW);
 
-  long duration_us = pulseIn(echoPin, HIGH, 30000); // 30ms timeout (~5m max)
+  long duration_us = pulseIn(echoPin, HIGH, 30000);
   if (duration_us <= 0) {
-    return -1.0;
+    return NAN;
   }
-  return (duration_us * 0.000343f) / 2.0f;
+
+  float speed_m_per_s = 331.3f + (0.606f * tempC);
+  return ((duration_us * 1e-6f) * speed_m_per_s) * 0.5f;
+}
+
+void computeConductorGeometry(float distM, float& sagOut, float& clrOut, ConductorLevel& lvlOut) {
+  if (isnan(distM) || distM <= 0.0f) {
+    sagOut = NAN;
+    clrOut = NAN;
+    lvlOut = LVL_UNKNOWN;
+    return;
+  }
+
+  // Upward-facing ground sensor on 0.40 m pole:
+  // Clearance = measured height above ground; Sag = droop below 0.40 m pole height.
+  // (If mounted at 0.40 m looking down at conductor, set sagOut = distM and clrOut = max(0.0f, POLE_HEIGHT_M - sagOut).)
+  clrOut = distM;
+  sagOut = max(0.0f, POLE_HEIGHT_M - clrOut);
+
+  if (sagOut > SAG_CRIT_M || clrOut < CLEARANCE_CRIT_M) {
+    lvlOut = LVL_CRIT;
+  } else if (sagOut > SAG_WARN_M || clrOut < CLEARANCE_WARN_M) {
+    lvlOut = LVL_WARN;
+  } else {
+    lvlOut = LVL_OK;
+  }
+}
+
+const char* levelShortStr(ConductorLevel lvl) {
+  switch (lvl) {
+    case LVL_OK:   return "OK  ";
+    case LVL_WARN: return "WARN";
+    case LVL_CRIT: return "CRIT";
+    default:       return "ERR ";
+  }
+}
+
+const char* levelJsonStr(ConductorLevel lvl) {
+  switch (lvl) {
+    case LVL_OK:   return "NORMAL";
+    case LVL_WARN: return "WARNING";
+    case LVL_CRIT: return "CRITICAL";
+    default:       return "UNKNOWN";
+  }
+}
+
+String jsonNumberOrNull(float val, int decimals) {
+  if (isnan(val) || isinf(val)) {
+    return "null";
+  }
+  return String(val, decimals);
+}
+
+void updateRelayOutput() {
+  relayTripped = overcurrentTripped || clearanceCritical || tempCritical;
+  digitalWrite(RELAY_PIN, relayTripped ? RELAY_OFF : RELAY_ON);
 }
 
 // ---------------------------------------------------------------------------
-// Read All Sensors
+// Read All Sensors Directly
 // ---------------------------------------------------------------------------
 void readAllSensors() {
-  // 1. PZEM Electrical Parameters: Voltage, Current, Power, Energy, PF
+  // 1. PZEM Electrical Parameters
   float v  = pzem.voltage();
   float i  = pzem.current();
   float p  = pzem.power();
-  float e  = pzem.energy(); // kWh
+  float e  = pzem.energy();
   float pf = pzem.pf();
 
-  if (!isnan(v) && v >= 0.0) {
-    line_voltage_V  = v;
-    line_current_A  = (!isnan(i) && i >= 0.0) ? i : 0.0;
-    line_power_W    = (!isnan(p) && p >= 0.0) ? p : 0.0;
-    line_energy_kWh = (!isnan(e) && e >= 0.0) ? e : line_energy_kWh;
-    line_pf         = (!isnan(pf) && pf >= 0.0) ? pf : 0.0;
+  if (!isnan(v)) {
+    line_voltage_V  = (v > 0.0f) ? conditionDetectedVoltage(v) : 0.0f;
+    line_current_A  = (!isnan(i) && i >= 0.0f)   ? i  : NAN;
+    line_energy_kWh = (!isnan(e) && e >= 0.0f)   ? e  : NAN;
+    line_pf         = (!isnan(pf) && pf >= 0.0f) ? pf : NAN;
+
+    if (line_voltage_V == 0.0f) {
+      line_power_W = 0.0f;
+    } else if (!isnan(line_current_A) && !isnan(line_pf)) {
+      line_power_W = line_voltage_V * line_current_A * line_pf;
+    } else {
+      line_power_W = (!isnan(p) && p >= 0.0f) ? p : NAN;
+    }
   } else {
-    line_voltage_V = 0.0;
-    line_current_A = 0.0;
-    line_power_W   = 0.0;
-    line_pf        = 0.0;
+    line_voltage_V  = NAN;
+    line_current_A  = NAN;
+    line_power_W    = NAN;
+    line_energy_kWh = NAN;
+    line_pf         = NAN;
   }
 
   // 2. DHT22 Ambient Temperature & Humidity
   float h = dht.readHumidity();
   float t = dht.readTemperature();
-  if (!isnan(h) && !isnan(t)) {
-    humidity_pct   = h;
-    ambient_temp_C = t;
-  }
+  humidity_pct   = (!isnan(h)) ? h : NAN;
+  ambient_temp_C = (!isnan(t)) ? t : NAN;
 
   // 3. DS18B20 Probe Temperature on Conductor
   ds18b20.requestTemperatures();
   float probeTemp = ds18b20.getTempCByIndex(0);
-  if (probeTemp != DEVICE_DISCONNECTED_C && probeTemp > -55.0 && probeTemp < 125.0) {
+  if (probeTemp != DEVICE_DISCONNECTED_C && probeTemp > -55.0f && probeTemp < 125.0f) {
     conductor_temp_C = probeTemp;
   } else {
+    conductor_temp_C = NAN;
     Serial.println("[WARN] DS18B20 disconnected or invalid reading");
   }
 
-  // 4. Two Ultrasonic Sensors for Sag & Ground Clearance
-  float d1 = readUltrasonicMeters(TRIG1_PIN, ECHO1_PIN);
-  if (d1 > 0.0) {
-    dist1_m = d1;
-    sag_m = max(0.0f, SAG_REF_HEIGHT_M - dist1_m);
+  // 4. Conductor 1 & Conductor 2 Ultrasonic Sag and Ground Clearance
+  float soundTemp = (!isnan(ambient_temp_C)) ? ambient_temp_C : conductor_temp_C;
+
+  float d1 = readUltrasonicMeters(TRIG1_PIN, ECHO1_PIN, soundTemp);
+  dist1_m = (!isnan(d1) && d1 > 0.0f) ? d1 : NAN;
+  computeConductorGeometry(dist1_m, sag1_m, clearance1_m, cond1Level);
+
+  delay(30); // Prevent acoustic crosstalk between Conductor 1 and Conductor 2
+
+  float d2 = readUltrasonicMeters(TRIG2_PIN, ECHO2_PIN, soundTemp);
+  dist2_m = (!isnan(d2) && d2 > 0.0f) ? d2 : NAN;
+  computeConductorGeometry(dist2_m, sag2_m, clearance2_m, cond2Level);
+
+  // Worst-case sag (max) and clearance (min) across active conductors
+  if (!isnan(sag1_m) && !isnan(sag2_m)) sag_m = max(sag1_m, sag2_m);
+  else if (!isnan(sag1_m)) sag_m = sag1_m;
+  else if (!isnan(sag2_m)) sag_m = sag2_m;
+  else sag_m = NAN;
+
+  if (!isnan(clearance1_m) && !isnan(clearance2_m)) clearance_m = min(clearance1_m, clearance2_m);
+  else if (!isnan(clearance1_m)) clearance_m = clearance1_m;
+  else if (!isnan(clearance2_m)) clearance_m = clearance2_m;
+  else clearance_m = NAN;
+
+  clearanceCritical = (cond1Level == LVL_CRIT) || (cond2Level == LVL_CRIT);
+
+  // 5. Overcurrent Protection with Hysteresis
+  if (!isnan(line_current_A)) {
+    if (!overcurrentTripped && line_current_A >= OVERCURRENT_TRIP_A) {
+      overcurrentTripped = true;
+      Serial.printf("[TRIP] Overcurrent %.2fA >= %.2fA\n", line_current_A, OVERCURRENT_TRIP_A);
+    } else if (overcurrentTripped && line_current_A <= OVERCURRENT_RESET_A) {
+      overcurrentTripped = false;
+      Serial.printf("[SAFE] Current %.2fA <= %.2fA\n", line_current_A, OVERCURRENT_RESET_A);
+    }
   }
 
-  delay(30); // Prevent acoustic crosstalk between sensor 1 and sensor 2
-
-  float d2 = readUltrasonicMeters(TRIG2_PIN, ECHO2_PIN);
-  if (d2 > 0.0) {
-    dist2_m = d2;
-    clearance_m = max(0.0f, CLEARANCE_BASE_M - sag_m - dist2_m);
+  // 6. Conductor thermal protection (75 degC hard limit, 65 degC pre-alarm)
+  tempCritical = (!isnan(conductor_temp_C) && conductor_temp_C >= TEMP_MAX_C);
+  if (tempCritical) {
+    Serial.printf("[TRIP] Conductor %.1fC >= %.1fC\n", conductor_temp_C, TEMP_MAX_C);
+  } else if (!isnan(conductor_temp_C) && conductor_temp_C >= TEMP_PREALARM_C) {
+    Serial.printf("[WARN] Conductor hot: %.1fC (pre-alarm %.1fC)\n",
+                  conductor_temp_C, TEMP_PREALARM_C);
+  } else if (!isnan(conductor_temp_C) && conductor_temp_C >= TEMP_WARN_C) {
+    Serial.printf("[WARN] Conductor warming: %.1fC\n", conductor_temp_C);
   }
 
-  // 5. Overcurrent Relay Protection with Hysteresis
-  if (!relayTripped && line_current_A >= OVERCURRENT_TRIP_A) {
-    relayTripped = true;
-    digitalWrite(RELAY_PIN, RELAY_OFF);
-    Serial.printf("[TRIP] Overcurrent %.2fA >= %.2fA -> Relay OFF\n", line_current_A, OVERCURRENT_TRIP_A);
-  } else if (relayTripped && line_current_A <= OVERCURRENT_RESET_A) {
-    relayTripped = false;
-    digitalWrite(RELAY_PIN, RELAY_ON);
-    Serial.printf("[SAFE] Current %.2fA <= %.2fA -> Relay ON\n", line_current_A, OVERCURRENT_RESET_A);
-  }
+  updateRelayOutput();
 }
 
 // ---------------------------------------------------------------------------
 // Send Telemetry to Flask Backend (POST /api/telemetry)
 // ---------------------------------------------------------------------------
-String buildTelemetryPayload() {
-  String payload = "{";
-  payload += "\"device_id\":\""    + String(DEVICE_ID) + "\",";
-  payload += "\"conductor_temp\":" + String(conductor_temp_C, 2) + ",";
-  payload += "\"ambient_temp\":"   + String(ambient_temp_C, 2)   + ",";
-  payload += "\"humidity\":"       + String(humidity_pct, 1)     + ",";
-  payload += "\"wind_speed\":"     + String(wind_speed_ms, 2)    + ",";
-  payload += "\"current_load\":"   + String(line_current_A, 3)   + ",";
-  payload += "\"voltage_v\":"      + String(line_voltage_V, 2)   + ",";
-  payload += "\"power_w\":"        + String(line_power_W, 2)     + ",";
-  payload += "\"energy_kwh\":"     + String(line_energy_kWh, 4)  + ",";
-  payload += "\"pf\":"             + String(line_pf, 2)          + ",";
-  payload += "\"sag_m\":"          + String(sag_m, 3)            + ",";
-  payload += "\"clearance_m\":"    + String(clearance_m, 3)      + ",";
-  payload += "\"relay_tripped\":"  + String(relayTripped ? "true" : "false");
-  payload += "}";
-  return payload;
-}
-
-void postToBackend(WiFiClient& client, const String& endpoint, const String& payload) {
-  HTTPClient http;
-  http.begin(client, endpoint);
-  http.addHeader("Content-Type", "application/json");
-  http.setTimeout(8000);
-
-  int httpCode = http.POST(payload);
-  sendCount++;
-
-  if (httpCode == 201 || httpCode == 200) {
-    failCount = 0;
-    Serial.printf("[OK #%d] POST %d | V:%.1fV I:%.2fA P:%.1fW E:%.3fkWh Tc:%.1fC Sag:%.2fm Clr:%.2fm\n",
-                  sendCount, httpCode, line_voltage_V, line_current_A, line_power_W,
-                  line_energy_kWh, conductor_temp_C, sag_m, clearance_m);
-  } else {
-    failCount++;
-    Serial.printf("[FAIL #%d] HTTP %d: %s\n",
-                  sendCount, httpCode, http.errorToString(httpCode).c_str());
-  }
-
-  http.end();
-}
-
 void sendTelemetryToServer() {
   if (WiFi.status() != WL_CONNECTED) {
     failCount++;
@@ -237,17 +325,53 @@ void sendTelemetryToServer() {
     return;
   }
 
-  String endpoint = String(SERVER_URL) + TELEMETRY_PATH;
-  String payload = buildTelemetryPayload();
+  WiFiClientSecure client;
+  client.setInsecure();
 
-  if (SERVER_USE_TLS) {
-    WiFiClientSecure client;
-    client.setInsecure();
-    postToBackend(client, endpoint, payload);
+  HTTPClient http;
+  String endpoint = String(SERVER_URL) + "/api/telemetry";
+  http.begin(client, endpoint);
+  http.addHeader("Content-Type", "application/json");
+  http.setTimeout(8000);
+
+  String payload = "{";
+  payload += "\"pole_height_m\":"      + String(POLE_HEIGHT_M, 2)             + ",";
+  payload += "\"conductor_temp\":"     + jsonNumberOrNull(conductor_temp_C, 2)  + ",";
+  payload += "\"ambient_temp\":"       + jsonNumberOrNull(ambient_temp_C, 2)    + ",";
+  payload += "\"humidity\":"           + jsonNumberOrNull(humidity_pct, 1)      + ",";
+  payload += "\"current_load\":"       + jsonNumberOrNull(line_current_A, 3)    + ",";
+  payload += "\"voltage_v\":"          + jsonNumberOrNull(line_voltage_V, 2)    + ",";
+  payload += "\"power_w\":"            + jsonNumberOrNull(line_power_W, 2)      + ",";
+  payload += "\"energy_kwh\":"         + jsonNumberOrNull(line_energy_kWh, 4)   + ",";
+  payload += "\"pf\":"                 + jsonNumberOrNull(line_pf, 2)           + ",";
+  payload += "\"sag1_m\":"             + jsonNumberOrNull(sag1_m, 3)            + ",";
+  payload += "\"clearance1_m\":"       + jsonNumberOrNull(clearance1_m, 3)      + ",";
+  payload += "\"cond1_status\":\""     + String(levelJsonStr(cond1Level))     + "\",";
+  payload += "\"sag2_m\":"             + jsonNumberOrNull(sag2_m, 3)            + ",";
+  payload += "\"clearance2_m\":"       + jsonNumberOrNull(clearance2_m, 3)      + ",";
+  payload += "\"cond2_status\":\""     + String(levelJsonStr(cond2Level))     + "\",";
+  payload += "\"sag_m\":"              + jsonNumberOrNull(sag_m, 3)             + ",";
+  payload += "\"clearance_m\":"        + jsonNumberOrNull(clearance_m, 3)       + ",";
+  payload += "\"clearance_critical\":" + String(clearanceCritical ? "true" : "false") + ",";
+  payload += "\"relay_tripped\":"      + String(relayTripped ? "true" : "false");
+  payload += "}";
+
+  int httpCode = http.POST(payload);
+  sendCount++;
+
+  if (httpCode > 0) {
+    failCount = 0;
+    Serial.printf("[OK #%d] POST %d | V:%.2fV I:%.2fA | C1 S:%.2fm Clr:%.2fm (%s) | C2 S:%.2fm Clr:%.2fm (%s)\n",
+                  sendCount, httpCode, line_voltage_V, line_current_A,
+                  sag1_m, clearance1_m, levelJsonStr(cond1Level),
+                  sag2_m, clearance2_m, levelJsonStr(cond2Level));
   } else {
-    WiFiClient client;
-    postToBackend(client, endpoint, payload);
+    failCount++;
+    Serial.printf("[FAIL #%d] HTTP %d: %s\n",
+                  sendCount, httpCode, http.errorToString(httpCode).c_str());
   }
+
+  http.end();
 }
 
 // ---------------------------------------------------------------------------
@@ -258,47 +382,79 @@ void updateLCDScreen() {
   lcd.clear();
 
   switch (displayPage) {
-    case 0: // Electrical: Voltage, Current, Power, Energy
+    case 0: // Conductor 1 Sag & Ground Clearance
+      lcd.setCursor(0, 0);
+      snprintf(buf, sizeof(buf), "== COND 1 [%s] ==", levelShortStr(cond1Level));
+      lcd.print(buf);
+      if (isnan(sag1_m)) snprintf(buf, sizeof(buf), "Sag1 :    ERR       ");
+      else snprintf(buf, sizeof(buf), "Sag1 : %6.3f m     ", sag1_m);
+      lcd.setCursor(0, 1); lcd.print(buf);
+
+      if (isnan(clearance1_m)) snprintf(buf, sizeof(buf), "Clr1 :    ERR       ");
+      else snprintf(buf, sizeof(buf), "Clr1 : %6.3f m     ", clearance1_m);
+      lcd.setCursor(0, 2); lcd.print(buf);
+
+      snprintf(buf, sizeof(buf), "Pole : %6.2f m     ", POLE_HEIGHT_M);
+      lcd.setCursor(0, 3); lcd.print(buf);
+      break;
+
+    case 1: // Conductor 2 Sag & Ground Clearance
+      lcd.setCursor(0, 0);
+      snprintf(buf, sizeof(buf), "== COND 2 [%s] ==", levelShortStr(cond2Level));
+      lcd.print(buf);
+      if (isnan(sag2_m)) snprintf(buf, sizeof(buf), "Sag2 :    ERR       ");
+      else snprintf(buf, sizeof(buf), "Sag2 : %6.3f m     ", sag2_m);
+      lcd.setCursor(0, 1); lcd.print(buf);
+
+      if (isnan(clearance2_m)) snprintf(buf, sizeof(buf), "Clr2 :    ERR       ");
+      else snprintf(buf, sizeof(buf), "Clr2 : %6.3f m     ", clearance2_m);
+      lcd.setCursor(0, 2); lcd.print(buf);
+
+      snprintf(buf, sizeof(buf), "Pole : %6.2f m     ", POLE_HEIGHT_M);
+      lcd.setCursor(0, 3); lcd.print(buf);
+      break;
+
+    case 2: // Electrical (PZEM)
       lcd.setCursor(0, 0);
       lcd.print("== LINE ELECTRICAL ==");
-      snprintf(buf, sizeof(buf), "V:%6.1fV I:%6.2fA", line_voltage_V, line_current_A);
+      if (isnan(line_voltage_V) || isnan(line_current_A)) {
+        snprintf(buf, sizeof(buf), "V:  ERR   I:  ERR  ");
+      } else {
+        snprintf(buf, sizeof(buf), "V:%6.1fV I:%6.2fA", line_voltage_V, line_current_A);
+      }
       lcd.setCursor(0, 1); lcd.print(buf);
-      snprintf(buf, sizeof(buf), "P:%6.1fW PF:%4.2f", line_power_W, line_pf);
+
+      if (isnan(line_power_W) || isnan(line_pf)) {
+        snprintf(buf, sizeof(buf), "P:  ERR   PF: ERR  ");
+      } else {
+        snprintf(buf, sizeof(buf), "P:%6.1fW PF:%4.2f", line_power_W, line_pf);
+      }
       lcd.setCursor(0, 2); lcd.print(buf);
-      snprintf(buf, sizeof(buf), "E:%7.3fkWh RLY:%s", line_energy_kWh, relayTripped ? "TRIP" : "OK  ");
+
+      if (isnan(line_energy_kWh)) {
+        snprintf(buf, sizeof(buf), "E:  ERR   RLY:%s", relayTripped ? "TRIP" : "OK  ");
+      } else {
+        snprintf(buf, sizeof(buf), "E:%7.3fkWh RLY:%s", line_energy_kWh, relayTripped ? "TRIP" : "OK  ");
+      }
       lcd.setCursor(0, 3); lcd.print(buf);
       break;
 
-    case 1: // Conductor & Ambient Thermal + Humidity
+    case 3: // Thermal, Environment & Link Status
       lcd.setCursor(0, 0);
-      lcd.print("=== THERMAL & ENV ===");
-      snprintf(buf, sizeof(buf), "Wire Temp: %6.1f C", conductor_temp_C);
+      lcd.print("=== THERMAL & LINK ==");
+      if (isnan(conductor_temp_C)) snprintf(buf, sizeof(buf), "Wire :    ERR       ");
+      else snprintf(buf, sizeof(buf), "Wire : %6.1f C     ", conductor_temp_C);
       lcd.setCursor(0, 1); lcd.print(buf);
-      snprintf(buf, sizeof(buf), "Amb Temp : %6.1f C", ambient_temp_C);
-      lcd.setCursor(0, 2); lcd.print(buf);
-      snprintf(buf, sizeof(buf), "Humidity : %6.1f %%", humidity_pct);
-      lcd.setCursor(0, 3); lcd.print(buf);
-      break;
 
-    case 2: // Sag & Ground Clearance (Dual Ultrasonic)
-      lcd.setCursor(0, 0);
-      lcd.print("== SAG & CLEARANCE ==");
-      snprintf(buf, sizeof(buf), "Sag      : %6.2f m", sag_m);
-      lcd.setCursor(0, 1); lcd.print(buf);
-      snprintf(buf, sizeof(buf), "Clearance: %6.2f m", clearance_m);
+      if (isnan(ambient_temp_C) || isnan(humidity_pct)) {
+        snprintf(buf, sizeof(buf), "Amb: ERR  Hum: ERR ");
+      } else {
+        snprintf(buf, sizeof(buf), "Amb:%5.1fC Hum:%4.0f%%", ambient_temp_C, humidity_pct);
+      }
       lcd.setCursor(0, 2); lcd.print(buf);
-      snprintf(buf, sizeof(buf), "U1:%4.2fm  U2:%4.2fm", dist1_m, dist2_m);
-      lcd.setCursor(0, 3); lcd.print(buf);
-      break;
 
-    case 3: // Network & Sync Status
-      lcd.setCursor(0, 0);
-      lcd.print("==== LINK STATUS ====");
-      lcd.setCursor(0, 1);
-      lcd.print(WiFi.status() == WL_CONNECTED ? "WiFi: Connected     " : "WiFi: Disconnected  ");
-      snprintf(buf, sizeof(buf), "Sent:%-4d Fail:%-4d", sendCount, failCount);
-      lcd.setCursor(0, 2); lcd.print(buf);
-      snprintf(buf, sizeof(buf), "Uptime: %6lu min", millis() / 60000);
+      snprintf(buf, sizeof(buf), "%s S:%d F:%d",
+               WiFi.status() == WL_CONNECTED ? "WiFi:OK" : "WiFi:--", sendCount, failCount);
       lcd.setCursor(0, 3); lcd.print(buf);
       break;
   }
@@ -312,14 +468,16 @@ void updateLCDScreen() {
 void setup() {
   Serial.begin(115200);
   delay(1000);
-  Serial.println("\n=== ZESCO DLR DIGITAL TWIN - ESP32 NODE ===");
+  Serial.println("\n=== ZESCO DLR DUAL-CONDUCTOR PROTOTYPE (0.40m) ===");
 
-  // Relay default ON (safe closed state until overcurrent trip)
+  pinMode(DHT_PIN, INPUT_PULLUP);
+  pinMode(DS18B20_PIN, INPUT_PULLUP);
+
   pinMode(RELAY_PIN, OUTPUT);
-  digitalWrite(RELAY_PIN, RELAY_ON);
-  relayTripped = false;
+  overcurrentTripped = false;
+  clearanceCritical  = false;
+  updateRelayOutput();
 
-  // Ultrasonic pins
   pinMode(TRIG1_PIN, OUTPUT);
   pinMode(ECHO1_PIN, INPUT);
   pinMode(TRIG2_PIN, OUTPUT);
@@ -327,22 +485,19 @@ void setup() {
   digitalWrite(TRIG1_PIN, LOW);
   digitalWrite(TRIG2_PIN, LOW);
 
-  // I2C & LCD
   Wire.begin(SDA_PIN, SCL_PIN);
   lcd.init();
   lcd.backlight();
   lcd.clear();
   lcd.setCursor(0, 0);
-  lcd.print("ZESCO DLR Node");
+  lcd.print("ZESCO DLR 0.40m Rig");
   lcd.setCursor(0, 1);
-  lcd.print("Booting sensors...");
+  lcd.print("C1(13/34) C2(14/35)");
 
-  // DHT22 & DS18B20
   dht.begin();
   ds18b20.begin();
-  ds18b20.setResolution(12); // 0.0625 C resolution
+  ds18b20.setResolution(12);
 
-  // Wi-Fi
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   int attempts = 0;
@@ -360,7 +515,7 @@ void setup() {
   } else {
     Serial.println("\n[WARN] Wi-Fi not connected yet.");
     lcd.setCursor(0, 0); lcd.print("WiFi Pending...");
-    lcd.setCursor(0, 1); lcd.print("Logging locally");
+    lcd.setCursor(0, 1); lcd.print("No WiFi link");
   }
   delay(1500);
 

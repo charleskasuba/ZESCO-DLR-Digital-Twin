@@ -28,6 +28,7 @@ from flask import Response, render_template, request
 
 import database as db
 import ai_engine as ai
+import prototype_limits as proto
 import weather_service as wx
 from dlr_engine import WireDigitalTwin
 
@@ -68,48 +69,60 @@ _ACTIVE_LINE = na.line(_ACTIVE_LINE_ID)
 # Schemas (used for API validation + auto OpenAPI docs)
 # ----------------------------------------------------------------------
 class TelemetryIn(Schema):
-    # --- Required core readings (always sent by the ESP32 node) ---
+    # The ESP32 always sends these keys, but any sensor may report null.
     conductor_temp = fields.Float(
-        required=True, metadata={"description": "Conductor (wire) temp (deg C)"}
+        allow_none=True, metadata={"description": "Conductor (wire) temp (deg C)"}
     )
     ambient_temp = fields.Float(
-        required=True, metadata={"description": "Ambient temp (deg C)"}
+        allow_none=True, metadata={"description": "Ambient temp (deg C)"}
     )
     humidity = fields.Float(
-        load_default=50.0, metadata={"description": "Relative humidity (%)"}
+        allow_none=True, load_default=50.0, metadata={"description": "Relative humidity (%)"}
     )
     wind_speed = fields.Float(
-        required=True, metadata={"description": "Wind speed (m/s)"}
+        allow_none=True, load_default=2.0, metadata={"description": "Wind speed (m/s)"}
     )
     current_load = fields.Float(
-        required=True, metadata={"description": "Line current (A)"}
+        allow_none=True, metadata={"description": "Line current (A)"}
     )
 
     # --- ESP32 PZEM-004T electrical measurements (optional) ---
     voltage_v = fields.Float(
-        load_default=0.0, metadata={"description": "Line voltage (V)"}
+        allow_none=True, load_default=0.0, metadata={"description": "Line voltage (V)"}
     )
     power_w = fields.Float(
-        load_default=0.0, metadata={"description": "Active power (W)"}
+        allow_none=True, load_default=0.0, metadata={"description": "Active power (W)"}
     )
     energy_kwh = fields.Float(
-        load_default=0.0, metadata={"description": "Cumulative energy (kWh)"}
+        allow_none=True, load_default=0.0, metadata={"description": "Cumulative energy (kWh)"}
     )
     pf = fields.Float(
-        load_default=0.0, metadata={"description": "Power factor"}
+        allow_none=True, load_default=0.0, metadata={"description": "Power factor"}
     )
 
     # --- ESP32 ultrasonic sag/clearance measurements (optional) ---
+    pole_height_m = fields.Float(
+        allow_none=True, metadata={"description": "Prototype pole height (m)"}
+    )
     sag_m = fields.Float(
-        allow_none=True, metadata={"description": "Measured sag (m)"}
+        allow_none=True, metadata={"description": "Worst-case measured sag (m)"}
     )
     clearance_m = fields.Float(
-        allow_none=True, metadata={"description": "Measured ground clearance (m)"}
+        allow_none=True, metadata={"description": "Worst-case ground clearance (m)"}
+    )
+    sag1_m = fields.Float(allow_none=True, metadata={"description": "Conductor 1 sag (m)"})
+    clearance1_m = fields.Float(allow_none=True, metadata={"description": "Conductor 1 clearance (m)"})
+    cond1_status = fields.String(allow_none=True, metadata={"description": "Conductor 1 band"})
+    sag2_m = fields.Float(allow_none=True, metadata={"description": "Conductor 2 sag (m)"})
+    clearance2_m = fields.Float(allow_none=True, metadata={"description": "Conductor 2 clearance (m)"})
+    cond2_status = fields.String(allow_none=True, metadata={"description": "Conductor 2 band"})
+    clearance_critical = fields.Boolean(
+        load_default=False, metadata={"description": "Clearance critical on any conductor"}
     )
 
     # --- ESP32 protection relay state (optional) ---
     relay_tripped = fields.Boolean(
-        load_default=False, metadata={"description": "Overcurrent relay tripped"}
+        load_default=False, metadata={"description": "Protection relay tripped"}
     )
 
     # --- Device identity (optional) ---
@@ -186,13 +199,15 @@ def health():
         "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "readings": db.count_telemetry(),
         "twin": {
-            "static_rating_a": twin.static_rating,
-            "max_temp_c": twin.max_temp,
+            "static_rating_a": proto.STATIC_LIMIT_A,
+            "trip_limit_a": proto.TRIP_LIMIT_A,
+            "max_temp_c": proto.TEMP_MAX_C,
             "span_m": twin.span_length,
-            "standard": "IEEE Std 738",
+            "standard": "IEEE Std 738 (prototype-scaled)",
             "active_line": _ACTIVE_LINE["name"],
             "conductor": _ACTIVE_LINE["conductor"],
             "voltage_kv": _ACTIVE_LINE["voltage_kv"],
+            "prototype": proto.summary(),
         },
     }
 
@@ -246,9 +261,10 @@ def set_active_line():
     return {
         "active_line": _ACTIVE_LINE_ID,
         "line": _ACTIVE_LINE,
-        "static_rating_a": twin.static_rating,
-        "max_temp_c": twin.max_temp,
+        "static_rating_a": proto.STATIC_LIMIT_A,
+        "max_temp_c": proto.TEMP_MAX_C,
         "span_m": twin.span_length,
+        "prototype": proto.summary(),
     }
 
 
@@ -314,6 +330,17 @@ def network_overview():
 # ----------------------------------------------------------------------
 # Telemetry ingestion
 # ----------------------------------------------------------------------
+def _num(value, default=0.0):
+    """Coerce an optional / null JSON number to a finite float."""
+    try:
+        if value is None:
+            return default
+        result = float(value)
+        return result if math.isfinite(result) else default
+    except (TypeError, ValueError):
+        return default
+
+
 @app.post("/api/telemetry")
 @app.input(TelemetryIn)
 @app.output(TelemetryOut, status_code=201)
@@ -325,27 +352,38 @@ def ingest_telemetry(json_data: dict):
     the ESP32 ultrasonic sensors are stored verbatim (the thermal model is
     only used as a fallback when the node does not supply them).
     """
+    current = _num(json_data.get("current_load"), 0.0)
+    ambient = _num(json_data.get("ambient_temp"), 25.0)
+    wind = _num(json_data.get("wind_speed"), 2.0)
+    conductor = json_data.get("conductor_temp")
+    conductor = None if conductor is None else _num(conductor, 0.0)
+
     rec = twin.evaluate(
-        current=json_data["current_load"],
-        ambient=json_data["ambient_temp"],
-        wind_speed=json_data["wind_speed"],
-        measured_temp=json_data["conductor_temp"],
+        current=current,
+        ambient=ambient,
+        wind_speed=wind,
+        measured_temp=conductor,
     )
     # Prefer the physically measured sag / clearance from the ESP32 rig.
     if json_data.get("sag_m") is not None:
-        rec["sag_m"] = round(json_data["sag_m"], 3)
+        rec["sag_m"] = round(_num(json_data.get("sag_m")), 3)
     if json_data.get("clearance_m") is not None:
-        rec["clearance_m"] = round(json_data["clearance_m"], 3)
+        rec["clearance_m"] = round(_num(json_data.get("clearance_m")), 3)
 
     rec["timestamp"] = db.message_timestamp()
     rec["device_id"] = json_data.get("device_id")
     rec["source"] = "esp32"
     rec["humidity"] = json_data.get("humidity")
-    rec["voltage_v"] = json_data.get("voltage_v", 0.0)
-    rec["power_w"] = json_data.get("power_w", 0.0)
-    rec["energy_kwh"] = json_data.get("energy_kwh", 0.0)
-    rec["pf"] = json_data.get("pf", 0.0)
-    rec["relay_tripped"] = bool(json_data.get("relay_tripped", False))
+    rec["voltage_v"] = _num(json_data.get("voltage_v"), 0.0)
+    rec["power_w"] = _num(json_data.get("power_w"), 0.0)
+    rec["energy_kwh"] = _num(json_data.get("energy_kwh"), 0.0)
+    rec["pf"] = _num(json_data.get("pf"), 0.0)
+    rec["relay_tripped"] = bool(json_data.get("relay_tripped")) or bool(
+        json_data.get("clearance_critical")
+    )
+
+    # Rescale the transmission-line ampacity to safe prototype bands.
+    proto.apply(rec)
     rec["id"] = db.insert_telemetry(rec)
 
     _log_status_event(rec)
@@ -463,7 +501,7 @@ def dlr_rating():
     ambient = float(request.args.get("ambient", 25.0))
     wind = float(request.args.get("wind", 2.0))
     current = float(request.args.get("current", 2.0))
-    rec = twin.evaluate(current, ambient, wind)
+    rec = proto.apply(twin.evaluate(current, ambient, wind))
     return rec
 
 
@@ -475,7 +513,7 @@ def dlr_calculate():
     wind = float(request.args.get("wind", 2.0))
     current = float(request.args.get("current", 2.5))
     temp = twin.predict_temperature(current, ambient, wind)
-    rec = twin.evaluate(current, ambient, wind, measured_temp=temp)
+    rec = proto.apply(twin.evaluate(current, ambient, wind, measured_temp=temp))
     return rec
 
 
@@ -486,7 +524,7 @@ def dlr_sag():
     temp = float(request.args.get("temp", 40.0))
     ambient = float(request.args.get("ambient", 25.0))
     wind = float(request.args.get("wind", 2.0))
-    rec = twin.evaluate(2.0, ambient, wind, measured_temp=temp)
+    rec = proto.apply(twin.evaluate(2.0, ambient, wind, measured_temp=temp))
     return rec
 
 
@@ -523,7 +561,8 @@ def rating_forecast():
             wind = item["wind"]
             humidity = item["humidity"]
             solar = item["solar_radiation"]
-            rating = twin.calculate_dynamic_rating(ambient, wind)
+            # Prototype DLR: assume conductor sits ~20 degC above ambient.
+            rating = proto.dynamic_rating(ambient + 20.0, ambient, wind)
             ambient_curve.append(round(ambient, 1))
             wind_curve.append(round(wind, 1))
             humidity_curve.append(round(humidity, 1))
@@ -538,7 +577,7 @@ def rating_forecast():
             ambient = max(14.0, min(38.0, ambient + random.uniform(-1.5, 1.5)))
             wind = 2.0 + 1.6 * math.sin(math.pi * (hour_of_day - 9.0) / 10.0)
             wind = max(0.5, wind + random.uniform(-0.7, 0.7))
-            rating = twin.calculate_dynamic_rating(ambient, wind)
+            rating = proto.dynamic_rating(ambient + 20.0, ambient, wind)
             ambient_curve.append(round(ambient, 1))
             wind_curve.append(round(wind, 1))
             humidity_curve.append(round(55.0, 1))
@@ -552,9 +591,11 @@ def rating_forecast():
         "humidity": humidity_curve,
         "solar_radiation": solar_curve,
         "dynamic_rating": rating_curve,
-        "static_rating": twin.static_rating,
-        "max_temp": twin.max_temp,
+        "static_rating": proto.STATIC_LIMIT_A,
+        "trip_limit_a": proto.TRIP_LIMIT_A,
+        "max_temp": proto.TEMP_MAX_C,
         "source": source,
+        "mode": "prototype",
     }
 
 
@@ -632,7 +673,10 @@ def site_info():
         "lon": c_lon,
         "zoom": zoom,
         "span_m": twin.span_length,
-        "static_rating_a": twin.static_rating,
+        "static_rating_a": proto.STATIC_LIMIT_A,
+        "trip_limit_a": proto.TRIP_LIMIT_A,
+        "max_temp_c": proto.TEMP_MAX_C,
+        "prototype": proto.summary(),
         "openinframap_url": f"https://openinframap.org/#{zoom}/{c_lat}/{c_lon}",
         "route": route_serialisable,
     }

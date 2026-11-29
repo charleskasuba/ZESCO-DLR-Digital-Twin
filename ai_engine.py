@@ -25,6 +25,8 @@ import os
 import statistics
 import urllib.request
 
+import prototype_limits as proto
+
 SITE_LAT = -12.693845
 SITE_LON = 28.184119
 SITE_NAME = "ZESCO Copperbelt Line Node"
@@ -33,7 +35,7 @@ SITE_NAME = "ZESCO Copperbelt Line Node"
 LIMITS = {
     "ambient_temp": (0.0, 50.0),
     "wind_speed": (0.0, 30.0),
-    "current_load": (0.0, 9.0),
+    "current_load": (0.0, 20.0),
 }
 
 
@@ -107,8 +109,9 @@ def forecast(records, engine, horizon_min=60, step_min=5, lookback=30):
     temp = []
     rating = []
     for i in range(len(current)):
-        temp.append(engine.predict_temperature(current[i], ambient[i], wind[i]))
-        rating.append(engine.calculate_dynamic_rating(ambient[i], wind[i]))
+        predicted = engine.predict_temperature(current[i], ambient[i], wind[i])
+        temp.append(round(predicted, 2))
+        rating.append(proto.dynamic_rating(predicted, ambient[i], wind[i]))
 
     labels = [f"{step_min * (i + 1)} min" for i in range(len(current))]
     return {
@@ -118,8 +121,9 @@ def forecast(records, engine, horizon_min=60, step_min=5, lookback=30):
         "current_load": [round(v, 2) for v in current],
         "conductor_temp": temp,
         "dynamic_rating": rating,
-        "static_rating": engine.static_rating,
-        "max_temp": engine.max_temp,
+        "static_rating": proto.STATIC_LIMIT_A,
+        "max_temp": proto.TEMP_MAX_C,
+        "mode": "prototype",
     }
 
 
@@ -210,7 +214,7 @@ def assess_risk(records, engine, horizon_min=30):
         ratios = [fc["current_load"][i] / fc["dynamic_rating"][i] for i in range(len(fc["current_load"]))]
         r_fc = max(ratios)
         overloaded = any(r >= 1.0 for r in ratios)
-        temp_margin = engine.max_temp - max(fc["conductor_temp"])
+        temp_margin = proto.TEMP_MAX_C - max(fc["conductor_temp"])
 
     score = round(min(100.0, 100.0 * max(r0, 0.8 * r_fc)))
     if overloaded:
@@ -305,14 +309,14 @@ def generate_insights(records, engine):
                 }
             )
 
-    temp_margin = engine.max_temp - latest.get("conductor_temp", 0)
+    temp_margin = proto.TEMP_MAX_C - latest.get("conductor_temp", 0)
     if temp_margin < 10:
         insights.append(
             {
                 "level": "warning",
                 "text": (
                     f"Conductor temperature is only {temp_margin:.1f} C below the "
-                    f"{engine.max_temp:.0f} C limit."
+                    f"{proto.TEMP_MAX_C:.0f} C limit."
                 ),
             }
         )

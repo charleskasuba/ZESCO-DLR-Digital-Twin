@@ -2,7 +2,27 @@
 "use strict";
 
 const REFRESH_MS = 3000;
-const TRIP_LIMIT_A = 15; // ESP32 relay overcurrent trip limit
+
+// Prototype (benchtop) limits - keep in sync with prototype_limits.py
+const LIMITS = {
+  staticA: 12.0,
+  tripA: 15.0,
+  warnA: 10.0,
+  tempWarn: 50.0,
+  tempPrealarm: 65.0,
+  tempCrit: 75.0,
+  sagWarn: 0.08,
+  sagCrit: 0.14,
+  clrWarn: 0.32,
+  clrCrit: 0.26,
+};
+
+// ---- browser alarm (Web Audio, no asset required) ----
+let audioCtx = null;
+let soundEnabled = localStorage.getItem("dlrSound") !== "off";
+let alertLevel = "ok";
+let lastAlertAt = 0;
+const ALERT_REPEAT_MS = { warning: 15000, critical: 8000, offline: 20000 };
 
 const state = {
   history: [],
@@ -24,6 +44,9 @@ const state = {
 const els = {
   liveBadge: document.getElementById("liveBadge"),
   liveText: document.getElementById("liveText"),
+  soundToggle: document.getElementById("soundToggle"),
+  soundIcon: document.getElementById("soundIcon"),
+  soundLabel: document.getElementById("soundLabel"),
   clock: document.getElementById("clock"),
   statusBanner: document.getElementById("statusBanner"),
   statusMessage: document.getElementById("statusMessage"),
@@ -344,57 +367,171 @@ function setStatus(kind, message) {
   els.statusMessage.textContent = message;
 }
 
-function renderMetrics(rec) {
+/* ----------------------- alarm sound ----------------------- */
+function ensureAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audioCtx = new AC();
+  }
+  if (audioCtx && audioCtx.state === "suspended") {
+    audioCtx.resume();
+  }
+}
+
+function tone(freq, duration, delay, type, volume) {
+  const start = audioCtx.currentTime + delay;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type || "sine";
+  osc.frequency.setValueAtTime(freq, start);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(volume || 0.1, start + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start(start);
+  osc.stop(start + duration + 0.03);
+}
+
+function playAlarm(level) {
+  if (!soundEnabled) return;
+  ensureAudio();
+  if (!audioCtx) return;
+
+  if (level === "critical") {
+    tone(1250, 0.14, 0.0, "square", 0.13);
+    tone(1250, 0.14, 0.22, "square", 0.13);
+    tone(1250, 0.14, 0.44, "square", 0.13);
+  } else if (level === "warning") {
+    tone(880, 0.20, 0.0, "square", 0.10);
+  } else if (level === "offline") {
+    tone(440, 0.18, 0.0, "sine", 0.10);
+    tone(320, 0.24, 0.20, "sine", 0.10);
+  }
+}
+
+function applyAlert(level) {
+  const now = Date.now();
+  const changed = level !== alertLevel;
+  alertLevel = level;
+  if (level === "ok") return;
+  const repeat = ALERT_REPEAT_MS[level] || 15000;
+  if (changed || now - lastAlertAt >= repeat) {
+    lastAlertAt = now;
+    playAlarm(level);
+  }
+}
+
+function updateSoundButton() {
+  if (!els.soundToggle) return;
+  els.soundToggle.classList.toggle("muted", !soundEnabled);
+  els.soundToggle.title = soundEnabled
+    ? "Alarm sound on - click to mute"
+    : "Alarm sound muted - click to enable";
+  if (els.soundIcon) {
+    els.soundIcon.className = soundEnabled ? "fa-solid fa-volume-high" : "fa-solid fa-volume-xmark";
+  }
+  if (els.soundLabel) {
+    els.soundLabel.textContent = soundEnabled ? "Sound On" : "Muted";
+  }
+}
+
+function toggleSound() {
+  soundEnabled = !soundEnabled;
+  localStorage.setItem("dlrSound", soundEnabled ? "on" : "off");
+  updateSoundButton();
+  if (soundEnabled) {
+    ensureAudio();
+    playAlarm("warning");
+  }
+}
+
+function renderMetrics(rec, online = true) {
   if (!rec || typeof rec.current_load !== "number" || typeof rec.dynamic_rating !== "number") {
     setStatus("", "Waiting for live telemetry from the ESP32 sensor node...");
+    if (!online) applyAlert("offline");
     return;
   }
-  const loadPct = (rec.current_load / TRIP_LIMIT_A) * 100;
-  els.mCurrent.textContent = rec.current_load.toFixed(2) + " A";
-  els.mCurrentSub.textContent = Math.round(loadPct) + "% of " + TRIP_LIMIT_A + " A trip limit";
+
+  const current = rec.current_load;
+  const temp = Number(rec.conductor_temp);
+  const sag = Number(rec.sag_m);
+  const clearance = Number(rec.clearance_m);
+  const loadPct = (current / LIMITS.tripA) * 100;
+
+  els.mCurrent.textContent = current.toFixed(2) + " A";
+  els.mCurrentSub.textContent =
+    Math.round(loadPct) + "% of " + LIMITS.tripA + " A trip (static " +
+    Number(rec.static_rating).toFixed(1) + " A)";
   if (els.loadBarFill) {
     els.loadBarFill.style.width = Math.min(100, loadPct) + "%";
     els.loadBarFill.className =
       "load-bar-fill " + (loadPct >= 100 ? "danger" : loadPct >= 80 ? "warn" : "good");
   }
   if (els.mCurrentCard) {
-    els.mCurrentCard.classList.toggle("trip", rec.current_load >= TRIP_LIMIT_A);
+    els.mCurrentCard.classList.toggle("trip", current >= LIMITS.tripA);
   }
 
-  els.mStatic.textContent = rec.static_rating.toFixed(2) + " A";
-  els.mDynamic.textContent = rec.dynamic_rating.toFixed(2) + " A";
+  els.mStatic.textContent = Number(rec.static_rating).toFixed(2) + " A";
+  els.mDynamic.textContent = Number(rec.dynamic_rating).toFixed(2) + " A";
   const gain = rec.capacity_gain_pct;
   const sign = gain >= 0 ? "+" : "";
   els.mDynamicSub.textContent = sign + gain + "% capacity vs static";
   els.mDynamicSub.className = "metric-sub " + (gain >= 0 ? "accent-good" : "accent-warn");
 
-  els.mTemp.textContent = rec.conductor_temp.toFixed(1) + " deg C";
-  const margin = 75.0 - rec.conductor_temp;
-  els.mTempSub.textContent = margin.toFixed(1) + " deg C margin to max";
-  els.mTempSub.className = "metric-sub " + (margin < 10 ? "accent-bad" : margin < 25 ? "accent-warn" : "");
+  els.mTemp.textContent = temp.toFixed(1) + " deg C";
+  const margin = LIMITS.tempCrit - temp;
+  els.mTempSub.textContent = margin.toFixed(1) + " deg C margin to " + LIMITS.tempCrit + " C";
+  els.mTempSub.className =
+    "metric-sub " +
+    (temp >= LIMITS.tempPrealarm ? "accent-bad" : temp >= LIMITS.tempWarn ? "accent-warn" : "");
 
-  const sag = Number(rec.sag_m);
-  const clearance = Number(rec.clearance_m);
   els.mSag.textContent = isFinite(sag) ? sag.toFixed(2) + " m" : "-- m";
+  els.mSag.className = "metric-value " + (sag >= LIMITS.sagCrit ? "accent-bad" : sag >= LIMITS.sagWarn ? "accent-warn" : "");
   els.mClearance.textContent = isFinite(clearance)
     ? "clearance " + clearance.toFixed(2) + " m"
     : "clearance --";
+  els.mClearance.className =
+    "metric-sub " +
+    (isFinite(clearance) && clearance <= LIMITS.clrCrit
+      ? "accent-bad"
+      : isFinite(clearance) && clearance <= LIMITS.clrWarn
+      ? "accent-warn"
+      : "accent-good");
 
   els.mVoltage.textContent = (rec.voltage_v || 0).toFixed(1) + " V";
   els.mPower.textContent = (rec.power_w || 0).toFixed(1) + " W";
   els.mEnergy.textContent = (rec.energy_kwh || 0).toFixed(3) + " kWh";
   els.mPf.textContent = (rec.pf || 0).toFixed(2);
 
-  if (rec.relay_tripped || rec.current_load >= TRIP_LIMIT_A) {
-    setStatus("", "RELAY TRIP: load reached the " + TRIP_LIMIT_A + " A limit (" + rec.current_load.toFixed(2) + " A). The ESP32 has disconnected the circuit - reduce current and reset the node.");
-  } else if (rec.current_load >= TRIP_LIMIT_A * 0.8) {
-    setStatus("warning", "Approaching trip limit: " + rec.current_load.toFixed(2) + " A of " + TRIP_LIMIT_A + " A (" + Math.round(loadPct) + "%). Reduce load to avoid the relay disconnecting.");
-  } else if (rec.status === "WARNING") {
-    setStatus("warning", "UNLOCKED CAPACITY: " + rec.current_load.toFixed(2) + " A exceeds the static limit (" + rec.static_rating.toFixed(2) + " A) but is safe under current wind cooling (" + rec.wind_speed.toFixed(1) + " m/s).");
-  } else if (rec.status !== "OK") {
-    setStatus("", "CRITICAL OVERLOAD: " + rec.current_load.toFixed(2) + " A exceeds the dynamic limit (" + rec.dynamic_rating.toFixed(2) + " A). Thermal sagging risk - reduce load or dispatch crew.");
+  if (!online) {
+    setStatus("", "ESP32 offline - no fresh telemetry. Showing the last received reading.");
+    applyAlert("offline");
+    return;
+  }
+
+  const status = rec.status || "OK";
+  if (status === "CRITICAL") {
+    const reasons = [];
+    if (rec.relay_tripped) reasons.push("relay tripped");
+    if (current > LIMITS.staticA) reasons.push("load above " + LIMITS.staticA + " A static");
+    if (current > Number(rec.dynamic_rating)) reasons.push("load above DLR " + Number(rec.dynamic_rating).toFixed(1) + " A");
+    if (temp > LIMITS.tempCrit) reasons.push("conductor above " + LIMITS.tempCrit + " C");
+    if (isFinite(sag) && sag >= LIMITS.sagCrit) reasons.push("sag " + sag.toFixed(2) + " m");
+    if (isFinite(clearance) && clearance <= LIMITS.clrCrit) reasons.push("clearance " + clearance.toFixed(2) + " m");
+    setStatus("", "CRITICAL: " + (reasons.join("; ") || "limit exceeded") + ". Reduce load immediately.");
+    applyAlert("critical");
+  } else if (status === "WARNING") {
+    const reasons = [];
+    if (current >= LIMITS.warnA) reasons.push("load " + current.toFixed(2) + " A near static limit");
+    if (temp >= LIMITS.tempWarn) reasons.push("conductor " + temp.toFixed(1) + " C warming");
+    if (isFinite(sag) && sag >= LIMITS.sagWarn) reasons.push("sag " + sag.toFixed(2) + " m");
+    if (isFinite(clearance) && clearance <= LIMITS.clrWarn) reasons.push("clearance " + clearance.toFixed(2) + " m");
+    setStatus("warning", "WARNING: " + (reasons.join("; ") || "approaching a limit") + ".");
+    applyAlert("warning");
   } else {
-    setStatus("ok", "Line healthy - " + rec.current_load.toFixed(2) + " A is well within the " + TRIP_LIMIT_A + " A relay trip limit.");
+    setStatus("ok", "Normal - " + current.toFixed(2) + " A is within the " + LIMITS.staticA + " A static limit and " + LIMITS.tempCrit + " C thermal limit.");
+    applyAlert("ok");
   }
 }
 
@@ -477,7 +614,7 @@ async function loadAll() {
         site.name + " " + kv + " corridor (" + (site.length_km || "?") + " km)";
     }
 
-    renderMetrics(latest);
+    renderMetrics(latest, device.online);
     renderDeviceStatus(device);
     renderEvents(events);
     updateCapacityChart();
@@ -500,6 +637,7 @@ async function loadAll() {
     els.liveText.textContent = "Offline";
     els.footerStatus.textContent = "Cannot reach backend - " + err.message;
     setStatus("", "Backend unreachable. Check that the Flask service is running.");
+    applyAlert("offline");
   }
 }
 
@@ -779,6 +917,14 @@ function init() {
   setInterval(updateClock, 1000);
 
   els.btnLineApply.addEventListener("click", applyLine);
+
+  // Alarm sound toggle (browsers require a user gesture before audio)
+  if (els.soundToggle) {
+    els.soundToggle.addEventListener("click", toggleSound);
+  }
+  updateSoundButton();
+  document.addEventListener("pointerdown", ensureAudio, { passive: true });
+  document.addEventListener("keydown", ensureAudio);
 
   // AI assistant chat
   els.chatSend.addEventListener("click", () => {
