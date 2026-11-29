@@ -120,6 +120,12 @@ class TelemetryIn(Schema):
         load_default=False, metadata={"description": "Clearance critical on any conductor"}
     )
 
+    # --- ESP32 GPS module (optional) ---
+    gps_lat = fields.Float(allow_none=True, metadata={"description": "GPS latitude (deg)"})
+    gps_lon = fields.Float(allow_none=True, metadata={"description": "GPS longitude (deg)"})
+    gps_sats = fields.Integer(allow_none=True, metadata={"description": "GPS satellites"})
+    gps_valid = fields.Boolean(load_default=False, metadata={"description": "GPS fix valid"})
+
     # --- ESP32 protection relay state (optional) ---
     relay_tripped = fields.Boolean(
         load_default=False, metadata={"description": "Protection relay tripped"}
@@ -146,6 +152,9 @@ class TelemetryOut(Schema):
     energy_kwh = fields.Float()
     pf = fields.Float()
     relay_tripped = fields.Boolean()
+    gps_lat = fields.Float()
+    gps_lon = fields.Float()
+    gps_sats = fields.Integer()
     static_rating = fields.Float()
     dynamic_rating = fields.Float()
     capacity_gain_pct = fields.Float()
@@ -381,6 +390,11 @@ def ingest_telemetry(json_data: dict):
     rec["relay_tripped"] = bool(json_data.get("relay_tripped")) or bool(
         json_data.get("clearance_critical")
     )
+    lat = json_data.get("gps_lat")
+    lon = json_data.get("gps_lon")
+    rec["gps_lat"] = None if lat is None else _num(lat, 0.0)
+    rec["gps_lon"] = None if lon is None else _num(lon, 0.0)
+    rec["gps_sats"] = json_data.get("gps_sats")
 
     # Rescale the transmission-line ampacity to safe prototype bands.
     proto.apply(rec)
@@ -661,6 +675,20 @@ def site_info():
         zoom = 8
     route_serialisable = [{"lat": p[0], "lon": p[1]} for p in route]
 
+    latest = db.latest_telemetry()
+    device_gps = None
+    if (
+        latest
+        and latest.get("gps_lat") is not None
+        and latest.get("gps_lon") is not None
+        and (latest.get("gps_lat") or latest.get("gps_lon"))
+    ):
+        device_gps = {
+            "lat": latest["gps_lat"],
+            "lon": latest["gps_lon"],
+            "satellites": latest.get("gps_sats"),
+        }
+
     return {
         "name": _ACTIVE_LINE["name"],
         "line_id": _ACTIVE_LINE_ID,
@@ -677,6 +705,7 @@ def site_info():
         "trip_limit_a": proto.TRIP_LIMIT_A,
         "max_temp_c": proto.TEMP_MAX_C,
         "prototype": proto.summary(),
+        "device_gps": device_gps,
         "openinframap_url": f"https://openinframap.org/#{zoom}/{c_lat}/{c_lon}",
         "route": route_serialisable,
     }

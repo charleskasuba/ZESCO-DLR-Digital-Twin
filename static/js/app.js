@@ -35,6 +35,7 @@ const state = {
   lineLayer: null,
   startMarker: null,
   endMarker: null,
+  deviceMarker: null,
   drawnLineId: null,
   lines: [],
   activeLineId: null,
@@ -75,6 +76,8 @@ const els = {
   devPower: document.getElementById("devPower"),
   devEnergy: document.getElementById("devEnergy"),
   devPf: document.getElementById("devPf"),
+  devGps: document.getElementById("devGps"),
+  devSats: document.getElementById("devSats"),
   devRelay: document.getElementById("devRelay"),
   eventList: document.getElementById("eventList"),
   footerStatus: document.getElementById("footerStatus"),
@@ -560,8 +563,53 @@ function renderDeviceStatus(status) {
   els.devPower.textContent = rec.power_w != null ? Number(rec.power_w).toFixed(1) + " W" : "--";
   els.devEnergy.textContent = rec.energy_kwh != null ? Number(rec.energy_kwh).toFixed(3) + " kWh" : "--";
   els.devPf.textContent = rec.pf != null ? Number(rec.pf).toFixed(2) : "--";
+
+  const hasGps = rec.gps_lat != null && rec.gps_lon != null && (rec.gps_lat || rec.gps_lon);
+  els.devGps.textContent = hasGps
+    ? Number(rec.gps_lat).toFixed(5) + ", " + Number(rec.gps_lon).toFixed(5)
+    : "no fix";
+  els.devGps.className = hasGps ? "accent-good" : "accent-warn";
+  els.devSats.textContent = rec.gps_sats != null ? rec.gps_sats : "--";
+
   els.devRelay.textContent = rec.relay_tripped ? "TRIPPED" : "Closed";
   els.devRelay.className = rec.relay_tripped ? "accent-bad" : "accent-good";
+}
+
+function updateDeviceMarker(gps) {
+  if (!state.map || !window.L) return;
+  const valid =
+    gps &&
+    Number.isFinite(gps.lat) &&
+    Number.isFinite(gps.lon) &&
+    !(gps.lat === 0 && gps.lon === 0);
+
+  if (!valid) {
+    if (state.deviceMarker) {
+      state.map.removeLayer(state.deviceMarker);
+      state.deviceMarker = null;
+    }
+    return;
+  }
+
+  const icon = L.divIcon({
+    className: "",
+    html: '<div class="gps-marker"><i class="fa-solid fa-location-crosshairs"></i></div>',
+    iconSize: [30, 30],
+    iconAnchor: [15, 15],
+  });
+  const popup =
+    "<b>ESP32 GPS fix</b><br>" +
+    Number(gps.lat).toFixed(5) + ", " + Number(gps.lon).toFixed(5) +
+    (gps.satellites != null ? "<br>" + gps.satellites + " satellites" : "");
+
+  if (state.deviceMarker) {
+    state.deviceMarker.setLatLng([gps.lat, gps.lon]);
+    state.deviceMarker.setPopupContent(popup);
+  } else {
+    state.deviceMarker = L.marker([gps.lat, gps.lon], { icon: icon })
+      .addTo(state.map)
+      .bindPopup(popup);
+  }
 }
 
 function renderEvents(events) {
@@ -622,6 +670,7 @@ async function loadAll() {
     updateSagChart();
     updateForecastChart(forecast);
     initMap(site);
+    updateDeviceMarker(site.device_gps);
 
     if (state.lines && state.activeLineId) {
       renderLineMeta(state.activeLineId);

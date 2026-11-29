@@ -197,7 +197,13 @@ def assess_risk(records, engine, horizon_min=30):
     """Probability-style risk that the line approaches/exceeds its dynamic
     limit. Driven mainly by current loading; the trend forecast adds a
     boost when loading is projected to tighten."""
-    empty = {"score": 0, "band": "LOW", "load_ratio": 0.0, "temp_margin": None}
+    empty = {
+        "score": 0,
+        "band": "LOW",
+        "load_ratio": 0.0,
+        "temp_margin": None,
+        "horizon_min": horizon_min,
+    }
     if not records:
         return empty
 
@@ -242,7 +248,7 @@ def assess_risk(records, engine, horizon_min=30):
 # Natural-language insights (rule-based NLG)
 # ----------------------------------------------------------------------
 def _latest(records):
-    return (records or [])[-1] or {}
+    return records[-1] if records else {}
 
 
 def generate_insights(records, engine):
@@ -343,9 +349,17 @@ def build_context(records, engine):
     risk = assess_risk(records, engine)
     anomalies = detect_anomalies(records, engine)
     fc = forecast(records, engine, horizon_min=30)
+    gps = None
+    if latest and latest.get("gps_lat") is not None and latest.get("gps_lon") is not None:
+        gps = {
+            "lat": latest.get("gps_lat"),
+            "lon": latest.get("gps_lon"),
+            "satellites": latest.get("gps_sats"),
+        }
     return {
         "site": SITE_NAME,
         "location": f"{SITE_LAT:.5f}, {SITE_LON:.5f}",
+        "gps": gps,
         "latest": latest,
         "risk": risk,
         "anomalies": anomalies,
@@ -369,6 +383,20 @@ def _answer(query, ctx):
 
     def has(*words):
         return any(w in q for w in words)
+
+    if has("where", "location", "located", "gps", "coordinate", "latitude", "longitude"):
+        gps = ctx.get("gps")
+        if gps and gps.get("lat") is not None:
+            sats = gps.get("satellites")
+            sat_txt = f" ({sats} satellites)" if sats is not None else ""
+            return (
+                f"Live ESP32 GPS fix: {gps['lat']:.5f}, {gps['lon']:.5f}{sat_txt}. "
+                f"Reference site: {SITE_NAME}."
+            )
+        return (
+            f"No live GPS fix from the ESP32 yet. Reference site: {SITE_NAME} at "
+            f"{SITE_LAT:.5f}, {SITE_LON:.5f}."
+        )
 
     if has("overload", "risk", "critical", "danger", "safe"):
         r = ctx["risk"]

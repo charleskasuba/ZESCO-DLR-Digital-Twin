@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS telemetry (
     energy_kwh     REAL,
     pf             REAL,
     relay_tripped  INTEGER,
+    gps_lat        REAL,
+    gps_lon        REAL,
+    gps_sats       INTEGER,
     static_rating  REAL NOT NULL,
     dynamic_rating REAL NOT NULL,
     capacity_gain_pct REAL,
@@ -57,6 +60,9 @@ TELEMETRY_COLUMNS = {
     "energy_kwh": "REAL",
     "pf": "REAL",
     "relay_tripped": "INTEGER",
+    "gps_lat": "REAL",
+    "gps_lon": "REAL",
+    "gps_sats": "INTEGER",
 }
 
 
@@ -92,9 +98,9 @@ def insert_telemetry(record: dict) -> int:
             """INSERT INTO telemetry
                (timestamp, device_id, source, conductor_temp, ambient_temp, humidity,
                 wind_speed, current_load, voltage_v, power_w, energy_kwh, pf,
-                relay_tripped, static_rating, dynamic_rating, capacity_gain_pct,
-                model_temp, sag_m, clearance_m, status)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                relay_tripped, gps_lat, gps_lon, gps_sats, static_rating,
+                dynamic_rating, capacity_gain_pct, model_temp, sag_m, clearance_m, status)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 record["timestamp"],
                 record.get("device_id"),
@@ -109,6 +115,9 @@ def insert_telemetry(record: dict) -> int:
                 record.get("energy_kwh"),
                 record.get("pf"),
                 int(bool(record.get("relay_tripped"))) if record.get("relay_tripped") is not None else None,
+                record.get("gps_lat"),
+                record.get("gps_lon"),
+                record.get("gps_sats"),
                 record["static_rating"],
                 record["dynamic_rating"],
                 record.get("capacity_gain_pct"),

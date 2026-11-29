@@ -7,6 +7,7 @@
 #include <DHT.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
+#include <TinyGPSPlus.h>
 
 // ---------------------------------------------------------------------------
 // Wi-Fi & Backend Configuration
@@ -38,6 +39,11 @@ const int ECHO2_PIN = 35; // Conductor 2 Ultrasonic ECHO (input-only)
 const int RELAY_PIN = 27;
 #define RELAY_ON  LOW
 #define RELAY_OFF HIGH
+
+// GPS module (e.g. NEO-6M / NEO-8M) on UART1
+const int GPS_RX_PIN = 16; // ESP32 RX <- GPS TX
+const int GPS_TX_PIN = 17; // ESP32 TX -> GPS RX (often unused)
+const unsigned long GPS_BAUD = 9600;
 
 // ---------------------------------------------------------------------------
 // Prototype Geometry & Threshold Constants (0.40 m Poles)
@@ -80,6 +86,8 @@ DHT dht(DHT_PIN, DHT_TYPE);
 OneWire oneWire(DS18B20_PIN);
 DallasTemperature ds18b20(&oneWire);
 PZEM004Tv30 pzem(Serial2, PZEM_RX_PIN, PZEM_TX_PIN);
+TinyGPSPlus gps;
+HardwareSerial gpsSerial(1);
 
 // Electrical (PZEM)
 float line_voltage_V  = NAN;
@@ -334,8 +342,14 @@ void sendTelemetryToServer() {
   http.addHeader("Content-Type", "application/json");
   http.setTimeout(8000);
 
+  bool gpsFix = gps.location.isValid();
+
   String payload = "{";
   payload += "\"pole_height_m\":"      + String(POLE_HEIGHT_M, 2)             + ",";
+  payload += "\"gps_lat\":"            + (gpsFix ? String(gps.location.lat(), 6) : "null") + ",";
+  payload += "\"gps_lon\":"            + (gpsFix ? String(gps.location.lng(), 6) : "null") + ",";
+  payload += "\"gps_sats\":"           + String(gps.satellites.isValid() ? gps.satellites.value() : 0) + ",";
+  payload += "\"gps_valid\":"          + String(gpsFix ? "true" : "false") + ",";
   payload += "\"conductor_temp\":"     + jsonNumberOrNull(conductor_temp_C, 2)  + ",";
   payload += "\"ambient_temp\":"       + jsonNumberOrNull(ambient_temp_C, 2)    + ",";
   payload += "\"humidity\":"           + jsonNumberOrNull(humidity_pct, 1)      + ",";
@@ -498,6 +512,8 @@ void setup() {
   ds18b20.begin();
   ds18b20.setResolution(12);
 
+  gpsSerial.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   int attempts = 0;
@@ -531,6 +547,11 @@ void setup() {
 // ---------------------------------------------------------------------------
 void loop() {
   unsigned long now = millis();
+
+  // Keep the GPS parser fed every loop so a fix is ready when we sample.
+  while (gpsSerial.available() > 0) {
+    gps.encode(gpsSerial.read());
+  }
 
   if (now - lastWiFiCheck >= WIFI_INTERVAL) {
     lastWiFiCheck = now;
