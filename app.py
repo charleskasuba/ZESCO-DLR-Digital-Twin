@@ -161,6 +161,12 @@ class TelemetryOut(Schema):
     model_temp = fields.Float()
     sag_m = fields.Float()
     clearance_m = fields.Float()
+    sag1_m = fields.Float()
+    clearance1_m = fields.Float()
+    cond1_status = fields.String()
+    sag2_m = fields.Float()
+    clearance2_m = fields.Float()
+    cond2_status = fields.String()
     status = fields.String()
 
 
@@ -350,6 +356,21 @@ def _num(value, default=0.0):
         return default
 
 
+def _sensor_band(sag, clearance):
+    """Derive the NORMAL / WARNING / CRITICAL band for one ultrasonic sensor."""
+    if sag is None and clearance is None:
+        return "UNKNOWN"
+    if (sag is not None and sag >= proto.SAG_CRIT_M) or (
+        clearance is not None and clearance <= proto.CLEARANCE_CRIT_M
+    ):
+        return "CRITICAL"
+    if (sag is not None and sag >= proto.SAG_WARN_M) or (
+        clearance is not None and clearance <= proto.CLEARANCE_WARN_M
+    ):
+        return "WARNING"
+    return "NORMAL"
+
+
 def _sanitize_row(row):
     """Normalise a stored telemetry row to prototype scale.
 
@@ -368,6 +389,18 @@ def _sanitize_row(row):
         clearance = None
     row["sag_m"] = sag
     row["clearance_m"] = clearance
+
+    for idx in (1, 2):
+        s_key, c_key, st_key = f"sag{idx}_m", f"clearance{idx}_m", f"cond{idx}_status"
+        s_val = row.get(s_key)
+        c_val = row.get(c_key)
+        if s_val is not None and s_val > 1.0:
+            s_val = None
+        if c_val is not None and c_val > 1.0:
+            c_val = None
+        row[s_key] = s_val
+        row[c_key] = c_val
+        row[st_key] = _sensor_band(s_val, c_val)
 
     dynamic = proto.dynamic_rating(
         row.get("conductor_temp"),
@@ -426,6 +459,12 @@ def ingest_telemetry(json_data: dict):
         if json_data.get("clearance_m") is not None
         else None
     )
+    # Per-conductor (per ultrasonic sensor) readings
+    for key in ("sag1_m", "clearance1_m", "sag2_m", "clearance2_m"):
+        value = json_data.get(key)
+        rec[key] = round(_num(value), 3) if value is not None else None
+    rec["cond1_status"] = _sensor_band(rec["sag1_m"], rec["clearance1_m"])
+    rec["cond2_status"] = _sensor_band(rec["sag2_m"], rec["clearance2_m"])
 
     rec["timestamp"] = db.message_timestamp()
     rec["device_id"] = json_data.get("device_id")

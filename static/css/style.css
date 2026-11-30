@@ -281,6 +281,29 @@ body {
   font-size: 12.5px; color: var(--muted);
 }
 .line-meta-row b { color: var(--text); font-weight: 600; }
+.sensor-grid { display: flex; flex-direction: column; gap: 10px; margin-bottom: 4px; }
+.sensor-block {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sensor-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.sensor-head b { margin-left: auto; font-size: 11px; }
+.sensor-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--info); }
+.sensor-dot.c1 { background: #38bdf8; }
+.sensor-dot.c2 { background: #a78bfa; }
+
 .line-actions { display: flex; }
 .line-actions .btn { width: 100%; }
 .line-actions .btn:disabled { opacity: 0.5; cursor: not-allowed; }

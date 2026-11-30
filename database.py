@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS telemetry (
     model_temp     REAL,
     sag_m          REAL,
     clearance_m    REAL,
+    sag1_m         REAL,
+    clearance1_m   REAL,
+    cond1_status   TEXT,
+    sag2_m         REAL,
+    clearance2_m   REAL,
+    cond2_status   TEXT,
     status         TEXT NOT NULL
 );
 
@@ -63,6 +69,12 @@ TELEMETRY_COLUMNS = {
     "gps_lat": "REAL",
     "gps_lon": "REAL",
     "gps_sats": "INTEGER",
+    "sag1_m": "REAL",
+    "clearance1_m": "REAL",
+    "cond1_status": "TEXT",
+    "sag2_m": "REAL",
+    "clearance2_m": "REAL",
+    "cond2_status": "TEXT",
 }
 
 
@@ -99,8 +111,10 @@ def insert_telemetry(record: dict) -> int:
                (timestamp, device_id, source, conductor_temp, ambient_temp, humidity,
                 wind_speed, current_load, voltage_v, power_w, energy_kwh, pf,
                 relay_tripped, gps_lat, gps_lon, gps_sats, static_rating,
-                dynamic_rating, capacity_gain_pct, model_temp, sag_m, clearance_m, status)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                dynamic_rating, capacity_gain_pct, model_temp, sag_m, clearance_m,
+                sag1_m, clearance1_m, cond1_status, sag2_m, clearance2_m,
+                cond2_status, status)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 record["timestamp"],
                 record.get("device_id"),
@@ -124,6 +138,12 @@ def insert_telemetry(record: dict) -> int:
                 record.get("model_temp"),
                 record.get("sag_m"),
                 record.get("clearance_m"),
+                record.get("sag1_m"),
+                record.get("clearance1_m"),
+                record.get("cond1_status"),
+                record.get("sag2_m"),
+                record.get("clearance2_m"),
+                record.get("cond2_status"),
                 record["status"],
             ),
         )

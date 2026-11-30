@@ -87,6 +87,12 @@ const els = {
   gpsAcc: document.getElementById("gpsAcc"),
   gpsTime: document.getElementById("gpsTime"),
   gpsLocate: document.getElementById("gpsLocate"),
+  c1Status: document.getElementById("c1Status"),
+  c1Sag: document.getElementById("c1Sag"),
+  c1Clr: document.getElementById("c1Clr"),
+  c2Status: document.getElementById("c2Status"),
+  c2Sag: document.getElementById("c2Sag"),
+  c2Clr: document.getElementById("c2Clr"),
   eventList: document.getElementById("eventList"),
   footerStatus: document.getElementById("footerStatus"),
   dataSource: document.getElementById("dataSource"),
@@ -457,6 +463,28 @@ function toggleSound() {
   }
 }
 
+function sensorValueText(value) {
+  const n = value == null ? null : Number(value);
+  return n != null && isFinite(n) ? n.toFixed(2) + " m" : "--";
+}
+
+function renderSensorBlock(idx, sag, clearance, status) {
+  const stEl = els["c" + idx + "Status"];
+  const sagEl = els["c" + idx + "Sag"];
+  const clrEl = els["c" + idx + "Clr"];
+  if (!stEl) return;
+
+  const band = status || "UNKNOWN";
+  stEl.textContent = band;
+  stEl.className =
+    band === "NORMAL" ? "accent-good"
+    : band === "WARNING" ? "accent-warn"
+    : band === "CRITICAL" ? "accent-bad"
+    : "";
+  if (sagEl) sagEl.textContent = sensorValueText(sag);
+  if (clrEl) clrEl.textContent = sensorValueText(clearance);
+}
+
 function renderMetrics(rec, online = true) {
   if (!rec || typeof rec.current_load !== "number" || typeof rec.dynamic_rating !== "number") {
     setStatus("", "Waiting for live telemetry from the ESP32 sensor node...");
@@ -466,8 +494,8 @@ function renderMetrics(rec, online = true) {
 
   const current = rec.current_load;
   const temp = Number(rec.conductor_temp);
-  const sag = Number(rec.sag_m);
-  const clearance = Number(rec.clearance_m);
+  const sag = rec.sag_m == null ? null : Number(rec.sag_m);
+  const clearance = rec.clearance_m == null ? null : Number(rec.clearance_m);
   const loadPct = (current / LIMITS.tripA) * 100;
 
   els.mCurrent.textContent = current.toFixed(2) + " A";
@@ -497,18 +525,21 @@ function renderMetrics(rec, online = true) {
     "metric-sub " +
     (temp >= LIMITS.tempPrealarm ? "accent-bad" : temp >= LIMITS.tempWarn ? "accent-warn" : "");
 
-  els.mSag.textContent = isFinite(sag) ? sag.toFixed(2) + " m" : "-- m";
+  els.mSag.textContent = sag != null && isFinite(sag) ? sag.toFixed(2) + " m" : "-- m";
   els.mSag.className = "metric-value " + (sag >= LIMITS.sagCrit ? "accent-bad" : sag >= LIMITS.sagWarn ? "accent-warn" : "");
-  els.mClearance.textContent = isFinite(clearance)
+  els.mClearance.textContent = clearance != null && isFinite(clearance)
     ? "clearance " + clearance.toFixed(2) + " m"
     : "clearance --";
   els.mClearance.className =
     "metric-sub " +
-    (isFinite(clearance) && clearance <= LIMITS.clrCrit
+    (clearance != null && isFinite(clearance) && clearance <= LIMITS.clrCrit
       ? "accent-bad"
-      : isFinite(clearance) && clearance <= LIMITS.clrWarn
+      : clearance != null && isFinite(clearance) && clearance <= LIMITS.clrWarn
       ? "accent-warn"
       : "accent-good");
+
+  renderSensorBlock(1, rec.sag1_m, rec.clearance1_m, rec.cond1_status);
+  renderSensorBlock(2, rec.sag2_m, rec.clearance2_m, rec.cond2_status);
 
   els.mVoltage.textContent = (rec.voltage_v || 0).toFixed(1) + " V";
   els.mPower.textContent = (rec.power_w || 0).toFixed(1) + " W";
@@ -528,16 +559,16 @@ function renderMetrics(rec, online = true) {
     if (current > LIMITS.staticA) reasons.push("load above " + LIMITS.staticA + " A static");
     if (current > Number(rec.dynamic_rating)) reasons.push("load above DLR " + Number(rec.dynamic_rating).toFixed(1) + " A");
     if (temp > LIMITS.tempCrit) reasons.push("conductor above " + LIMITS.tempCrit + " C");
-    if (isFinite(sag) && sag >= LIMITS.sagCrit) reasons.push("sag " + sag.toFixed(2) + " m");
-    if (isFinite(clearance) && clearance <= LIMITS.clrCrit) reasons.push("clearance " + clearance.toFixed(2) + " m");
+    if (sag != null && isFinite(sag) && sag >= LIMITS.sagCrit) reasons.push("sag " + sag.toFixed(2) + " m");
+    if (clearance != null && isFinite(clearance) && clearance <= LIMITS.clrCrit) reasons.push("clearance " + clearance.toFixed(2) + " m");
     setStatus("", "CRITICAL: " + (reasons.join("; ") || "limit exceeded") + ". Reduce load immediately.");
     applyAlert("critical");
   } else if (status === "WARNING") {
     const reasons = [];
     if (current >= LIMITS.warnA) reasons.push("load " + current.toFixed(2) + " A near static limit");
     if (temp >= LIMITS.tempWarn) reasons.push("conductor " + temp.toFixed(1) + " C warming");
-    if (isFinite(sag) && sag >= LIMITS.sagWarn) reasons.push("sag " + sag.toFixed(2) + " m");
-    if (isFinite(clearance) && clearance <= LIMITS.clrWarn) reasons.push("clearance " + clearance.toFixed(2) + " m");
+    if (sag != null && isFinite(sag) && sag >= LIMITS.sagWarn) reasons.push("sag " + sag.toFixed(2) + " m");
+    if (clearance != null && isFinite(clearance) && clearance <= LIMITS.clrWarn) reasons.push("clearance " + clearance.toFixed(2) + " m");
     setStatus("warning", "WARNING: " + (reasons.join("; ") || "approaching a limit") + ".");
     applyAlert("warning");
   } else {
