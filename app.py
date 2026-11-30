@@ -350,6 +350,46 @@ def _num(value, default=0.0):
         return default
 
 
+def _sanitize_row(row):
+    """Normalise a stored telemetry row to prototype scale.
+
+    Older rows may contain the transmission-line model sag (metres) or the
+    595 A line rating. Values that cannot belong to a 0.40 m rig are dropped,
+    and the static/dynamic ratings + status are recomputed with the prototype
+    bands so the dashboard never shows a false CRITICAL.
+    """
+    if not row:
+        return row
+    sag = row.get("sag_m")
+    clearance = row.get("clearance_m")
+    if sag is not None and sag > 1.0:
+        sag = None
+    if clearance is not None and clearance > 1.0:
+        clearance = None
+    row["sag_m"] = sag
+    row["clearance_m"] = clearance
+
+    dynamic = proto.dynamic_rating(
+        row.get("conductor_temp"),
+        row.get("ambient_temp"),
+        row.get("wind_speed"),
+        sag,
+        clearance,
+    )
+    row["static_rating"] = proto.STATIC_LIMIT_A
+    row["dynamic_rating"] = dynamic
+    row["capacity_gain_pct"] = proto.capacity_gain_pct(dynamic)
+    row["status"] = proto.classify(
+        row.get("current_load"),
+        row.get("conductor_temp"),
+        dynamic,
+        sag,
+        clearance,
+        bool(row.get("relay_tripped")),
+    )
+    return row
+
+
 @app.post("/api/telemetry")
 @app.input(TelemetryIn)
 @app.output(TelemetryOut, status_code=201)
@@ -373,11 +413,19 @@ def ingest_telemetry(json_data: dict):
         wind_speed=wind,
         measured_temp=conductor,
     )
-    # Prefer the physically measured sag / clearance from the ESP32 rig.
-    if json_data.get("sag_m") is not None:
-        rec["sag_m"] = round(_num(json_data.get("sag_m")), 3)
-    if json_data.get("clearance_m") is not None:
-        rec["clearance_m"] = round(_num(json_data.get("clearance_m")), 3)
+    # Use ONLY the physical ESP32 measurements. Never fall back to the
+    # transmission-line model sag (~metres) for this 0.40 m prototype rig,
+    # otherwise a missing ultrasonic echo looks like a critical sag.
+    rec["sag_m"] = (
+        round(_num(json_data.get("sag_m")), 3)
+        if json_data.get("sag_m") is not None
+        else None
+    )
+    rec["clearance_m"] = (
+        round(_num(json_data.get("clearance_m")), 3)
+        if json_data.get("clearance_m") is not None
+        else None
+    )
 
     rec["timestamp"] = db.message_timestamp()
     rec["device_id"] = json_data.get("device_id")
@@ -411,18 +459,19 @@ def _log_status_event(rec: dict):
     last_level = db.last_event_level()
     if last_level == status:
         return
+
+    sag_txt = "n/a" if rec.get("sag_m") is None else f"{rec['sag_m']} m"
+    clr_txt = "n/a" if rec.get("clearance_m") is None else f"{rec['clearance_m']} m"
+    temp_txt = "n/a" if rec.get("conductor_temp") is None else f"{rec['conductor_temp']} C"
+    detail = (
+        f"load {rec['current_load']} A, dynamic limit {rec['dynamic_rating']} A, "
+        f"conductor {temp_txt}, sag {sag_txt}, clearance {clr_txt}"
+    )
+
     if status == "CRITICAL":
-        msg = (
-            f"CRITICAL OVERLOAD: {rec['current_load']} A exceeds dynamic limit "
-            f"{rec['dynamic_rating']} A. Sagging {rec['sag_m']} m, "
-            f"clearance {rec['clearance_m']} m. Reduce load or dispatch crew."
-        )
+        msg = f"CRITICAL: {detail}. Reduce load immediately."
     else:
-        msg = (
-            f"WARNING: {rec['current_load']} A above static limit "
-            f"{rec['static_rating']} A but within dynamic limit "
-            f"{rec['dynamic_rating']} A - wind cooling enabled."
-        )
+        msg = f"WARNING: {detail}. Approaching a prototype limit."
     db.insert_event(status, msg)
 
 
@@ -436,7 +485,7 @@ def latest_telemetry():
     row = db.latest_telemetry()
     if row is None:
         return {"status": "OK"}
-    return row
+    return _sanitize_row(row)
 
 
 @app.get("/api/device/status")
@@ -446,7 +495,7 @@ def device_status():
     The node is considered online when its most recent telemetry arrived
     within the last 30 seconds (the firmware posts every 5 seconds).
     """
-    row = db.latest_telemetry()
+    row = _sanitize_row(db.latest_telemetry())
     now = datetime.now(timezone.utc)
     age = None
     online = False
@@ -475,7 +524,7 @@ def telemetry_history():
     """Rolling telemetry history, newest first, up to `limit` rows."""
     limit = min(int(request.args.get("limit", 60)), 500)
     rows = db.history(limit)
-    return list(reversed(rows))
+    return [_sanitize_row(r) for r in reversed(rows)]
 
 
 @app.get("/api/telemetry/events")
@@ -617,7 +666,7 @@ def rating_forecast():
 # AI / analytics endpoints
 # ----------------------------------------------------------------------
 def _recent_records(limit=60):
-    return db.history(limit)
+    return [_sanitize_row(r) for r in db.history(limit)]
 
 
 @app.get("/api/ai/insights")
