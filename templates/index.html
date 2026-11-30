@@ -237,13 +237,28 @@
           <div class="line-meta-row"><span>Active power</span><b id="devPower">--</b></div>
           <div class="line-meta-row"><span>Energy</span><b id="devEnergy">--</b></div>
           <div class="line-meta-row"><span>Power factor</span><b id="devPf">--</b></div>
-          <div class="line-meta-row"><span>GPS</span><b id="devGps">--</b></div>
-          <div class="line-meta-row"><span>Satellites</span><b id="devSats">--</b></div>
           <div class="line-meta-row"><span>Trip limit</span><b id="devTripLimit">15.0 A</b></div>
           <div class="line-meta-row"><span>Relay</span><b id="devRelay">--</b></div>
         </div>
         <p class="hint">
           Live values streamed from the ESP32 over <code>POST /api/telemetry</code>.
+        </p>
+      </div>
+
+      <div class="card">
+        <h3 class="card-title"><i class="fa-solid fa-location-crosshairs"></i> Live GPS Location</h3>
+        <div class="line-meta">
+          <div class="line-meta-row"><span>Status</span><b id="gpsStatus">Locating...</b></div>
+          <div class="line-meta-row"><span>Latitude</span><b id="gpsLat">--</b></div>
+          <div class="line-meta-row"><span>Longitude</span><b id="gpsLon">--</b></div>
+          <div class="line-meta-row"><span>Accuracy</span><b id="gpsAcc">--</b></div>
+          <div class="line-meta-row"><span>Updated</span><b id="gpsTime">--</b></div>
+        </div>
+        <div class="line-actions">
+          <button class="btn btn-primary" id="gpsLocate"><i class="fa-solid fa-crosshairs"></i> Locate Me</button>
+        </div>
+        <p class="hint">
+          Uses this device's GPS via the browser. Allow location access when prompted.
         </p>
       </div>
 

@@ -35,7 +35,11 @@ const state = {
   lineLayer: null,
   startMarker: null,
   endMarker: null,
-  deviceMarker: null,
+  userMarker: null,
+  userCircle: null,
+  userGps: null,
+  userCentered: false,
+  geoWatchId: null,
   drawnLineId: null,
   lines: [],
   activeLineId: null,
@@ -76,9 +80,13 @@ const els = {
   devPower: document.getElementById("devPower"),
   devEnergy: document.getElementById("devEnergy"),
   devPf: document.getElementById("devPf"),
-  devGps: document.getElementById("devGps"),
-  devSats: document.getElementById("devSats"),
   devRelay: document.getElementById("devRelay"),
+  gpsStatus: document.getElementById("gpsStatus"),
+  gpsLat: document.getElementById("gpsLat"),
+  gpsLon: document.getElementById("gpsLon"),
+  gpsAcc: document.getElementById("gpsAcc"),
+  gpsTime: document.getElementById("gpsTime"),
+  gpsLocate: document.getElementById("gpsLocate"),
   eventList: document.getElementById("eventList"),
   footerStatus: document.getElementById("footerStatus"),
   dataSource: document.getElementById("dataSource"),
@@ -564,32 +572,43 @@ function renderDeviceStatus(status) {
   els.devEnergy.textContent = rec.energy_kwh != null ? Number(rec.energy_kwh).toFixed(3) + " kWh" : "--";
   els.devPf.textContent = rec.pf != null ? Number(rec.pf).toFixed(2) : "--";
 
-  const hasGps = rec.gps_lat != null && rec.gps_lon != null && (rec.gps_lat || rec.gps_lon);
-  els.devGps.textContent = hasGps
-    ? Number(rec.gps_lat).toFixed(5) + ", " + Number(rec.gps_lon).toFixed(5)
-    : "no fix";
-  els.devGps.className = hasGps ? "accent-good" : "accent-warn";
-  els.devSats.textContent = rec.gps_sats != null ? rec.gps_sats : "--";
-
   els.devRelay.textContent = rec.relay_tripped ? "TRIPPED" : "Closed";
   els.devRelay.className = rec.relay_tripped ? "accent-bad" : "accent-good";
 }
 
-function updateDeviceMarker(gps) {
-  if (!state.map || !window.L) return;
-  const valid =
-    gps &&
-    Number.isFinite(gps.lat) &&
-    Number.isFinite(gps.lon) &&
-    !(gps.lat === 0 && gps.lon === 0);
+/* ----------------------- browser GPS location ----------------------- */
+function setGpsStatus(text, kind) {
+  if (!els.gpsStatus) return;
+  els.gpsStatus.textContent = text;
+  els.gpsStatus.className = kind || "";
+}
 
-  if (!valid) {
-    if (state.deviceMarker) {
-      state.map.removeLayer(state.deviceMarker);
-      state.deviceMarker = null;
-    }
-    return;
+function onGpsSuccess(pos) {
+  const { latitude, longitude, accuracy } = pos.coords;
+  state.userGps = { lat: latitude, lon: longitude, accuracy: accuracy };
+
+  if (els.gpsLat) els.gpsLat.textContent = latitude.toFixed(6);
+  if (els.gpsLon) els.gpsLon.textContent = longitude.toFixed(6);
+  if (els.gpsAcc) els.gpsAcc.textContent = Math.round(accuracy) + " m";
+  if (els.gpsTime) {
+    els.gpsTime.textContent = new Date().toLocaleTimeString("en-GB", { hour12: false });
   }
+  setGpsStatus("Fix acquired", "accent-good");
+  plotUserLocation(true);
+}
+
+function onGpsError(err) {
+  const messages = {
+    1: "Permission denied - allow location access",
+    2: "Position unavailable",
+    3: "Timed out - retrying",
+  };
+  setGpsStatus(messages[err.code] || ("GPS error: " + err.message), "accent-bad");
+}
+
+function plotUserLocation(center) {
+  if (!state.map || !window.L || !state.userGps) return;
+  const { lat, lon, accuracy } = state.userGps;
 
   const icon = L.divIcon({
     className: "",
@@ -598,18 +617,64 @@ function updateDeviceMarker(gps) {
     iconAnchor: [15, 15],
   });
   const popup =
-    "<b>ESP32 GPS fix</b><br>" +
-    Number(gps.lat).toFixed(5) + ", " + Number(gps.lon).toFixed(5) +
-    (gps.satellites != null ? "<br>" + gps.satellites + " satellites" : "");
+    "<b>Your exact location</b><br>" +
+    Number(lat).toFixed(6) + ", " + Number(lon).toFixed(6) +
+    "<br>Accuracy: " + Math.round(accuracy) + " m";
 
-  if (state.deviceMarker) {
-    state.deviceMarker.setLatLng([gps.lat, gps.lon]);
-    state.deviceMarker.setPopupContent(popup);
+  if (state.userMarker) {
+    state.userMarker.setLatLng([lat, lon]);
+    state.userMarker.setPopupContent(popup);
   } else {
-    state.deviceMarker = L.marker([gps.lat, gps.lon], { icon: icon })
+    state.userMarker = L.marker([lat, lon], { icon: icon })
       .addTo(state.map)
       .bindPopup(popup);
   }
+
+  if (state.userCircle) {
+    state.userCircle.setLatLng([lat, lon]).setRadius(Math.max(accuracy, 5));
+  } else {
+    state.userCircle = L.circle([lat, lon], {
+      radius: Math.max(accuracy, 5),
+      color: "#38bdf8",
+      weight: 1,
+      fillColor: "#38bdf8",
+      fillOpacity: 0.08,
+    }).addTo(state.map);
+  }
+
+  if (center && !state.userCentered) {
+    state.userCentered = true;
+    state.map.setView([lat, lon], 18);
+  }
+}
+
+function locateMe() {
+  if (!navigator.geolocation) {
+    setGpsStatus("GPS not supported by this browser", "accent-bad");
+    return;
+  }
+  setGpsStatus("Locating...", "accent-warn");
+  if (state.userGps) {
+    state.map && state.map.setView([state.userGps.lat, state.userGps.lon], 18);
+  }
+  navigator.geolocation.getCurrentPosition(onGpsSuccess, onGpsError, {
+    enableHighAccuracy: true,
+    timeout: 20000,
+    maximumAge: 0,
+  });
+}
+
+function startGeolocation() {
+  if (!navigator.geolocation) {
+    setGpsStatus("GPS not supported by this browser", "accent-bad");
+    return;
+  }
+  if (state.geoWatchId != null) return;
+  state.geoWatchId = navigator.geolocation.watchPosition(onGpsSuccess, onGpsError, {
+    enableHighAccuracy: true,
+    timeout: 20000,
+    maximumAge: 5000,
+  });
 }
 
 function renderEvents(events) {
@@ -670,7 +735,7 @@ async function loadAll() {
     updateSagChart();
     updateForecastChart(forecast);
     initMap(site);
-    updateDeviceMarker(site.device_gps);
+    plotUserLocation(true);
 
     if (state.lines && state.activeLineId) {
       renderLineMeta(state.activeLineId);
@@ -974,6 +1039,12 @@ function init() {
   updateSoundButton();
   document.addEventListener("pointerdown", ensureAudio, { passive: true });
   document.addEventListener("keydown", ensureAudio);
+
+  // Browser GPS location
+  if (els.gpsLocate) {
+    els.gpsLocate.addEventListener("click", locateMe);
+  }
+  startGeolocation();
 
   // AI assistant chat
   els.chatSend.addEventListener("click", () => {

@@ -385,16 +385,9 @@ def _answer(query, ctx):
         return any(w in q for w in words)
 
     if has("where", "location", "located", "gps", "coordinate", "latitude", "longitude"):
-        gps = ctx.get("gps")
-        if gps and gps.get("lat") is not None:
-            sats = gps.get("satellites")
-            sat_txt = f" ({sats} satellites)" if sats is not None else ""
-            return (
-                f"Live ESP32 GPS fix: {gps['lat']:.5f}, {gps['lon']:.5f}{sat_txt}. "
-                f"Reference site: {SITE_NAME}."
-            )
         return (
-            f"No live GPS fix from the ESP32 yet. Reference site: {SITE_NAME} at "
+            "Your exact position is shown on the dashboard using this device's GPS "
+            f"(browser location). Reference line site: {SITE_NAME} at "
             f"{SITE_LAT:.5f}, {SITE_LON:.5f}."
         )
 
