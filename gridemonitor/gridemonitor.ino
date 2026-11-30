@@ -11,12 +11,12 @@
 // ---------------------------------------------------------------------------
 // Wi-Fi & Backend Configuration
 // ---------------------------------------------------------------------------
-const char* WIFI_SSID  = "THE METHOD ZONE";
-const char* WIFI_PASS  = "Chabu321+";
+const char* WIFI_SSID  = "Redmi Note 9 ";
+const char* WIFI_PASS  = "11111111";
 const char* SERVER_URL = "https://zesco-dlr-digital-twin.onrender.com";
 
 // ---------------------------------------------------------------------------
-// Pin Definitions
+// Pin Definitions (Single Ultrasonic Only: TRIG=36, ECHO=35)
 // ---------------------------------------------------------------------------
 const int PZEM_RX_PIN = 32; // ESP32 RX -> PZEM TX
 const int PZEM_TX_PIN = 33; // ESP32 TX -> PZEM RX
@@ -29,11 +29,8 @@ const int DHT_PIN = 4;
 
 const int DS18B20_PIN = 18;
 
-const int TRIG1_PIN = 13; // Conductor 1 Ultrasonic TRIG
-const int ECHO1_PIN = 34; // Conductor 1 Ultrasonic ECHO (input-only)
-
-const int TRIG2_PIN = 14; // Conductor 2 Ultrasonic TRIG
-const int ECHO2_PIN = 35; // Conductor 2 Ultrasonic ECHO (input-only)
+const int TRIG_PIN = 36;
+const int ECHO_PIN = 35;
 
 const int RELAY_PIN = 27;
 #define RELAY_ON  LOW
@@ -44,24 +41,20 @@ const int RELAY_PIN = 27;
 // ---------------------------------------------------------------------------
 const float POLE_HEIGHT_M = 0.40f; // 0.40 m prototype pole height
 
-// Per-conductor sag and ground clearance thresholds (meters)
 const float SAG_WARN_M       = 0.08f; // > 0.08 m -> WARN
 const float SAG_CRIT_M       = 0.14f; // > 0.14 m -> CRIT
 const float CLEARANCE_WARN_M = 0.32f; // < 0.32 m -> WARN
 const float CLEARANCE_CRIT_M = 0.26f; // < 0.26 m -> CRIT
 
-// Overcurrent protection thresholds (Amperes)
 const float OVERCURRENT_TRIP_A  = 15.0f;
 const float OVERCURRENT_RESET_A = 12.0f;
 
-// Prototype rating bands (keep in sync with prototype_limits.py)
-const float STATIC_LIMIT_A  = 12.0f; // fixed prototype static rating
-const float CURRENT_WARN_A  = 10.0f; // start of current warning band
-const float TEMP_WARN_C     = 50.0f; // conductor warming
-const float TEMP_PREALARM_C = 65.0f; // high-temp pre-alarm
-const float TEMP_MAX_C      = 75.0f; // hard conductor trip limit
+const float STATIC_LIMIT_A  = 12.0f;
+const float CURRENT_WARN_A  = 10.0f;
+const float TEMP_WARN_C     = 50.0f;
+const float TEMP_PREALARM_C = 65.0f;
+const float TEMP_MAX_C      = 75.0f;
 
-// Detected voltage band (V)
 const float DETECTED_V_MIN = 229.0f;
 const float DETECTED_V_MAX = 230.0f;
 
@@ -93,20 +86,11 @@ float ambient_temp_C   = NAN;
 float humidity_pct     = NAN;
 float conductor_temp_C = NAN;
 
-// Conductor 1 & Conductor 2 Ultrasonic Metrics
-float dist1_m      = NAN;
-float sag1_m       = NAN;
-float clearance1_m = NAN;
-ConductorLevel cond1Level = LVL_UNKNOWN;
-
-float dist2_m      = NAN;
-float sag2_m       = NAN;
-float clearance2_m = NAN;
-ConductorLevel cond2Level = LVL_UNKNOWN;
-
-// Worst-case summary across both conductors
+// Single Ultrasonic Metrics
+float dist_m      = NAN;
 float sag_m       = NAN;
 float clearance_m = NAN;
+ConductorLevel condLevel = LVL_UNKNOWN;
 
 // Protection & Telemetry Tracking
 bool overcurrentTripped = false;
@@ -143,18 +127,21 @@ float conditionDetectedVoltage(float rawV) {
   return scaledV;
 }
 
-float readUltrasonicMeters(int trigPin, int echoPin, float tempC) {
-  if (isnan(tempC)) {
-    return NAN;
-  }
-
+long readEchoUs(int trigPin, int echoPin) {
   digitalWrite(trigPin, LOW);
   delayMicroseconds(3);
   digitalWrite(trigPin, HIGH);
   delayMicroseconds(10);
   digitalWrite(trigPin, LOW);
+  return pulseIn(echoPin, HIGH, 30000UL);
+}
 
-  long duration_us = pulseIn(echoPin, HIGH, 30000);
+float readUltrasonicMeters(int trigPin, int echoPin, float tempC) {
+  if (isnan(tempC)) {
+    return NAN;
+  }
+
+  long duration_us = readEchoUs(trigPin, echoPin);
   if (duration_us <= 0) {
     return NAN;
   }
@@ -171,9 +158,6 @@ void computeConductorGeometry(float distM, float& sagOut, float& clrOut, Conduct
     return;
   }
 
-  // Upward-facing ground sensor on 0.40 m pole:
-  // Clearance = measured height above ground; Sag = droop below 0.40 m pole height.
-  // (If mounted at 0.40 m looking down at conductor, set sagOut = distM and clrOut = max(0.0f, POLE_HEIGHT_M - sagOut).)
   clrOut = distM;
   sagOut = max(0.0f, POLE_HEIGHT_M - clrOut);
 
@@ -220,7 +204,6 @@ void updateRelayOutput() {
 // Read All Sensors Directly
 // ---------------------------------------------------------------------------
 void readAllSensors() {
-  // 1. PZEM Electrical Parameters
   float v  = pzem.voltage();
   float i  = pzem.current();
   float p  = pzem.power();
@@ -248,13 +231,11 @@ void readAllSensors() {
     line_pf         = NAN;
   }
 
-  // 2. DHT22 Ambient Temperature & Humidity
   float h = dht.readHumidity();
   float t = dht.readTemperature();
   humidity_pct   = (!isnan(h)) ? h : NAN;
   ambient_temp_C = (!isnan(t)) ? t : NAN;
 
-  // 3. DS18B20 Probe Temperature on Conductor
   ds18b20.requestTemperatures();
   float probeTemp = ds18b20.getTempCByIndex(0);
   if (probeTemp != DEVICE_DISCONNECTED_C && probeTemp > -55.0f && probeTemp < 125.0f) {
@@ -264,33 +245,13 @@ void readAllSensors() {
     Serial.println("[WARN] DS18B20 disconnected or invalid reading");
   }
 
-  // 4. Conductor 1 & Conductor 2 Ultrasonic Sag and Ground Clearance
   float soundTemp = (!isnan(ambient_temp_C)) ? ambient_temp_C : conductor_temp_C;
+  float d = readUltrasonicMeters(TRIG_PIN, ECHO_PIN, soundTemp);
+  dist_m = (!isnan(d) && d > 0.0f) ? d : NAN;
+  computeConductorGeometry(dist_m, sag_m, clearance_m, condLevel);
 
-  float d1 = readUltrasonicMeters(TRIG1_PIN, ECHO1_PIN, soundTemp);
-  dist1_m = (!isnan(d1) && d1 > 0.0f) ? d1 : NAN;
-  computeConductorGeometry(dist1_m, sag1_m, clearance1_m, cond1Level);
+  clearanceCritical = (condLevel == LVL_CRIT);
 
-  delay(30); // Prevent acoustic crosstalk between Conductor 1 and Conductor 2
-
-  float d2 = readUltrasonicMeters(TRIG2_PIN, ECHO2_PIN, soundTemp);
-  dist2_m = (!isnan(d2) && d2 > 0.0f) ? d2 : NAN;
-  computeConductorGeometry(dist2_m, sag2_m, clearance2_m, cond2Level);
-
-  // Worst-case sag (max) and clearance (min) across active conductors
-  if (!isnan(sag1_m) && !isnan(sag2_m)) sag_m = max(sag1_m, sag2_m);
-  else if (!isnan(sag1_m)) sag_m = sag1_m;
-  else if (!isnan(sag2_m)) sag_m = sag2_m;
-  else sag_m = NAN;
-
-  if (!isnan(clearance1_m) && !isnan(clearance2_m)) clearance_m = min(clearance1_m, clearance2_m);
-  else if (!isnan(clearance1_m)) clearance_m = clearance1_m;
-  else if (!isnan(clearance2_m)) clearance_m = clearance2_m;
-  else clearance_m = NAN;
-
-  clearanceCritical = (cond1Level == LVL_CRIT) || (cond2Level == LVL_CRIT);
-
-  // 5. Overcurrent Protection with Hysteresis
   if (!isnan(line_current_A)) {
     if (!overcurrentTripped && line_current_A >= OVERCURRENT_TRIP_A) {
       overcurrentTripped = true;
@@ -301,7 +262,6 @@ void readAllSensors() {
     }
   }
 
-  // 6. Conductor thermal protection (75 degC hard limit, 65 degC pre-alarm)
   tempCritical = (!isnan(conductor_temp_C) && conductor_temp_C >= TEMP_MAX_C);
   if (tempCritical) {
     Serial.printf("[TRIP] Conductor %.1fC >= %.1fC\n", conductor_temp_C, TEMP_MAX_C);
@@ -344,14 +304,9 @@ void sendTelemetryToServer() {
   payload += "\"power_w\":"            + jsonNumberOrNull(line_power_W, 2)      + ",";
   payload += "\"energy_kwh\":"         + jsonNumberOrNull(line_energy_kWh, 4)   + ",";
   payload += "\"pf\":"                 + jsonNumberOrNull(line_pf, 2)           + ",";
-  payload += "\"sag1_m\":"             + jsonNumberOrNull(sag1_m, 3)            + ",";
-  payload += "\"clearance1_m\":"       + jsonNumberOrNull(clearance1_m, 3)      + ",";
-  payload += "\"cond1_status\":\""     + String(levelJsonStr(cond1Level))     + "\",";
-  payload += "\"sag2_m\":"             + jsonNumberOrNull(sag2_m, 3)            + ",";
-  payload += "\"clearance2_m\":"       + jsonNumberOrNull(clearance2_m, 3)      + ",";
-  payload += "\"cond2_status\":\""     + String(levelJsonStr(cond2Level))     + "\",";
   payload += "\"sag_m\":"              + jsonNumberOrNull(sag_m, 3)             + ",";
   payload += "\"clearance_m\":"        + jsonNumberOrNull(clearance_m, 3)       + ",";
+  payload += "\"cond_status\":\""      + String(levelJsonStr(condLevel))      + "\",";
   payload += "\"clearance_critical\":" + String(clearanceCritical ? "true" : "false") + ",";
   payload += "\"relay_tripped\":"      + String(relayTripped ? "true" : "false");
   payload += "}";
@@ -361,10 +316,9 @@ void sendTelemetryToServer() {
 
   if (httpCode > 0) {
     failCount = 0;
-    Serial.printf("[OK #%d] POST %d | V:%.2fV I:%.2fA | C1 S:%.2fm Clr:%.2fm (%s) | C2 S:%.2fm Clr:%.2fm (%s)\n",
+    Serial.printf("[OK #%d] POST %d | V:%.2fV I:%.2fA | Sag:%.2fm Clr:%.2fm (%s)\n",
                   sendCount, httpCode, line_voltage_V, line_current_A,
-                  sag1_m, clearance1_m, levelJsonStr(cond1Level),
-                  sag2_m, clearance2_m, levelJsonStr(cond2Level));
+                  sag_m, clearance_m, levelJsonStr(condLevel));
   } else {
     failCount++;
     Serial.printf("[FAIL #%d] HTTP %d: %s\n",
@@ -382,39 +336,23 @@ void updateLCDScreen() {
   lcd.clear();
 
   switch (displayPage) {
-    case 0: // Conductor 1 Sag & Ground Clearance
+    case 0: // Ultrasonic Sag & Ground Clearance
       lcd.setCursor(0, 0);
-      snprintf(buf, sizeof(buf), "== COND 1 [%s] ==", levelShortStr(cond1Level));
+      snprintf(buf, sizeof(buf), "== CLEARANCE [%s] ==", levelShortStr(condLevel));
       lcd.print(buf);
-      if (isnan(sag1_m)) snprintf(buf, sizeof(buf), "Sag1 :    ERR       ");
-      else snprintf(buf, sizeof(buf), "Sag1 : %6.3f m     ", sag1_m);
+      if (isnan(sag_m)) snprintf(buf, sizeof(buf), "Sag  :    ERR       ");
+      else snprintf(buf, sizeof(buf), "Sag  : %6.3f m     ", sag_m);
       lcd.setCursor(0, 1); lcd.print(buf);
 
-      if (isnan(clearance1_m)) snprintf(buf, sizeof(buf), "Clr1 :    ERR       ");
-      else snprintf(buf, sizeof(buf), "Clr1 : %6.3f m     ", clearance1_m);
+      if (isnan(clearance_m)) snprintf(buf, sizeof(buf), "Clr  :    ERR       ");
+      else snprintf(buf, sizeof(buf), "Clr  : %6.3f m     ", clearance_m);
       lcd.setCursor(0, 2); lcd.print(buf);
 
       snprintf(buf, sizeof(buf), "Pole : %6.2f m     ", POLE_HEIGHT_M);
       lcd.setCursor(0, 3); lcd.print(buf);
       break;
 
-    case 1: // Conductor 2 Sag & Ground Clearance
-      lcd.setCursor(0, 0);
-      snprintf(buf, sizeof(buf), "== COND 2 [%s] ==", levelShortStr(cond2Level));
-      lcd.print(buf);
-      if (isnan(sag2_m)) snprintf(buf, sizeof(buf), "Sag2 :    ERR       ");
-      else snprintf(buf, sizeof(buf), "Sag2 : %6.3f m     ", sag2_m);
-      lcd.setCursor(0, 1); lcd.print(buf);
-
-      if (isnan(clearance2_m)) snprintf(buf, sizeof(buf), "Clr2 :    ERR       ");
-      else snprintf(buf, sizeof(buf), "Clr2 : %6.3f m     ", clearance2_m);
-      lcd.setCursor(0, 2); lcd.print(buf);
-
-      snprintf(buf, sizeof(buf), "Pole : %6.2f m     ", POLE_HEIGHT_M);
-      lcd.setCursor(0, 3); lcd.print(buf);
-      break;
-
-    case 2: // Electrical (PZEM)
+    case 1: // Electrical (PZEM)
       lcd.setCursor(0, 0);
       lcd.print("== LINE ELECTRICAL ==");
       if (isnan(line_voltage_V) || isnan(line_current_A)) {
@@ -439,7 +377,7 @@ void updateLCDScreen() {
       lcd.setCursor(0, 3); lcd.print(buf);
       break;
 
-    case 3: // Thermal, Environment & Link Status
+    case 2: // Thermal, Environment & Link Status
       lcd.setCursor(0, 0);
       lcd.print("=== THERMAL & LINK ==");
       if (isnan(conductor_temp_C)) snprintf(buf, sizeof(buf), "Wire :    ERR       ");
@@ -459,7 +397,7 @@ void updateLCDScreen() {
       break;
   }
 
-  displayPage = (displayPage + 1) % 4;
+  displayPage = (displayPage + 1) % 3;
 }
 
 // ---------------------------------------------------------------------------
@@ -468,7 +406,7 @@ void updateLCDScreen() {
 void setup() {
   Serial.begin(115200);
   delay(1000);
-  Serial.println("\n=== ZESCO DLR DUAL-CONDUCTOR PROTOTYPE (0.40m) ===");
+  Serial.println("\n=== ZESCO DLR SINGLE-ULTRASONIC PROTOTYPE (0.40m) ===");
 
   pinMode(DHT_PIN, INPUT_PULLUP);
   pinMode(DS18B20_PIN, INPUT_PULLUP);
@@ -478,12 +416,9 @@ void setup() {
   clearanceCritical  = false;
   updateRelayOutput();
 
-  pinMode(TRIG1_PIN, OUTPUT);
-  pinMode(ECHO1_PIN, INPUT);
-  pinMode(TRIG2_PIN, OUTPUT);
-  pinMode(ECHO2_PIN, INPUT);
-  digitalWrite(TRIG1_PIN, LOW);
-  digitalWrite(TRIG2_PIN, LOW);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  digitalWrite(TRIG_PIN, LOW);
 
   Wire.begin(SDA_PIN, SCL_PIN);
   lcd.init();
@@ -492,7 +427,7 @@ void setup() {
   lcd.setCursor(0, 0);
   lcd.print("ZESCO DLR 0.40m Rig");
   lcd.setCursor(0, 1);
-  lcd.print("C1(13/34) C2(14/35)");
+  lcd.print("US T:36 E:35");
 
   dht.begin();
   ds18b20.begin();

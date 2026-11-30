@@ -90,9 +90,6 @@ const els = {
   c1Status: document.getElementById("c1Status"),
   c1Sag: document.getElementById("c1Sag"),
   c1Clr: document.getElementById("c1Clr"),
-  c2Status: document.getElementById("c2Status"),
-  c2Sag: document.getElementById("c2Sag"),
-  c2Clr: document.getElementById("c2Clr"),
   eventList: document.getElementById("eventList"),
   footerStatus: document.getElementById("footerStatus"),
   dataSource: document.getElementById("dataSource"),
@@ -539,7 +536,6 @@ function renderMetrics(rec, online = true) {
       : "accent-good");
 
   renderSensorBlock(1, rec.sag1_m, rec.clearance1_m, rec.cond1_status);
-  renderSensorBlock(2, rec.sag2_m, rec.clearance2_m, rec.cond2_status);
 
   els.mVoltage.textContent = (rec.voltage_v || 0).toFixed(1) + " V";
   els.mPower.textContent = (rec.power_w || 0).toFixed(1) + " W";

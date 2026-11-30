@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 from apiflask import APIFlask, Schema, fields
 
-from flask import Response, render_template, request
+from flask import Response, redirect, render_template, request, session, url_for
 
 import database as db
 import ai_engine as ai
@@ -39,6 +39,29 @@ app = APIFlask(
     docs_ui="swagger-ui",
 )
 app.config["SPEC_FORMAT"] = "json"
+
+# ----------------------------------------------------------------------
+# Dashboard authentication
+# ----------------------------------------------------------------------
+app.secret_key = os.environ.get("SECRET_KEY", "zesco-dlr-dashboard-secret-change-me")
+DASH_USER = os.environ.get("DASHBOARD_USER", "admin")
+DASH_PASS = os.environ.get("DASHBOARD_PASS", "cbu123")
+
+_PUBLIC_ENDPOINTS = {"login", "logout", "ingest_telemetry", "health", "static"}
+
+
+@app.before_request
+def require_login():
+    """Protect the dashboard and read APIs; keep ESP32 ingestion open."""
+    if request.path.startswith("/static/"):
+        return None
+    if request.endpoint in _PUBLIC_ENDPOINTS:
+        return None
+    if session.get("user"):
+        return None
+    if request.path.startswith("/api/"):
+        return {"error": "authentication required"}, 401
+    return redirect(url_for("login", next=request.path))
 
 # ----------------------------------------------------------------------
 # Active-line twin instance (IEEE 738 engine) calibrated to a real asset
@@ -116,6 +139,7 @@ class TelemetryIn(Schema):
     sag2_m = fields.Float(allow_none=True, metadata={"description": "Conductor 2 sag (m)"})
     clearance2_m = fields.Float(allow_none=True, metadata={"description": "Conductor 2 clearance (m)"})
     cond2_status = fields.String(allow_none=True, metadata={"description": "Conductor 2 band"})
+    cond_status = fields.String(allow_none=True, metadata={"description": "Single-sensor band"})
     clearance_critical = fields.Boolean(
         load_default=False, metadata={"description": "Clearance critical on any conductor"}
     )
@@ -196,6 +220,33 @@ if _removed:
     db.insert_event("INFO", f"Removed {_removed} legacy demo rows - ESP32 data only")
 if db.count_telemetry() == 0:
     db.insert_event("INFO", "System initialised - waiting for ESP32 telemetry")
+
+
+# ----------------------------------------------------------------------
+# Authentication routes
+# ----------------------------------------------------------------------
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        username = (request.form.get("username") or "").strip()
+        password = request.form.get("password") or ""
+        if username == DASH_USER and password == DASH_PASS:
+            session["user"] = username
+            nxt = request.args.get("next") or request.form.get("next") or url_for("index")
+            if not nxt.startswith("/"):
+                nxt = url_for("index")
+            return redirect(nxt)
+        return render_template("login.html", error="Invalid username or password"), 401
+
+    if session.get("user"):
+        return redirect(url_for("index"))
+    return render_template("login.html", error=None)
+
+
+@app.get("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
 
 
 # ----------------------------------------------------------------------
@@ -463,6 +514,11 @@ def ingest_telemetry(json_data: dict):
     for key in ("sag1_m", "clearance1_m", "sag2_m", "clearance2_m"):
         value = json_data.get(key)
         rec[key] = round(_num(value), 3) if value is not None else None
+    # Single-sensor firmware: mirror the one reading into sensor slot 1.
+    if rec["sag1_m"] is None and rec["sag_m"] is not None:
+        rec["sag1_m"] = rec["sag_m"]
+    if rec["clearance1_m"] is None and rec["clearance_m"] is not None:
+        rec["clearance1_m"] = rec["clearance_m"]
     rec["cond1_status"] = _sensor_band(rec["sag1_m"], rec["clearance1_m"])
     rec["cond2_status"] = _sensor_band(rec["sag2_m"], rec["clearance2_m"])
 
