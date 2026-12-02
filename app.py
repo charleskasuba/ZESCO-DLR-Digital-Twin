@@ -1,5 +1,5 @@
 """
-ZESCO DLR Digital Twin - Flask Backend & REST API
+System Operator Digital Twin for Dynamic Line Rating - Flask Backend & REST API
 ==================================================
 Serves the operator dashboard and exposes a REST API for:
 
@@ -34,7 +34,7 @@ from dlr_engine import WireDigitalTwin
 
 app = APIFlask(
     __name__,
-    title="ZESCO DLR Digital Twin API",
+    title="System Operator Digital Twin for Dynamic Line Rating API",
     version="1.0.0",
     docs_ui="swagger-ui",
 )
@@ -877,7 +877,7 @@ def ai_assistant(json_data: dict):
 @app.get("/api")
 def api_index():
     return {
-        "name": "ZESCO DLR Digital Twin API",
+        "name": "System Operator Digital Twin for Dynamic Line Rating API",
         "version": "1.0.0",
         "docs": "/docs",
         "endpoints": {

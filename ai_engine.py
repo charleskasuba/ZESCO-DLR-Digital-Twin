@@ -1,5 +1,5 @@
 """
-ZESCO DLR Digital Twin - AI / Analytics Layer
+System Operator Digital Twin for Dynamic Line Rating - AI / Analytics Layer
 ==============================================
 Adds lightweight ML-style analytics on top of the IEEE 738 engine, using
 only the Python standard library so the service stays light on Render:
@@ -499,7 +499,7 @@ def _llm_answer(query, ctx):
             {
                 "role": "system",
                 "content": (
-                    "You are the AI assistant of the ZESCO Dynamic Line Rating digital "
+                    "You are the AI assistant of the System Operator Digital Twin for Dynamic Line Rating "
                     "twin. Be concise, technical and actionable. Use the supplied context. "
                     f"Context: {json.dumps(ctx, default=str)[:4000]}"
                 ),

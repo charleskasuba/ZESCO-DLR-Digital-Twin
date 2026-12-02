@@ -1,4 +1,4 @@
-# ZESCO DLR Digital Twin
+# System Operator Digital Twin for Dynamic Line Rating
 
 A **Dynamic Line Rating (DLR)** digital-twin prototype for overhead transmission
 lines, built around the **IEEE Std 738** steady-state heat balance:
