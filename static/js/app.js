@@ -114,6 +114,8 @@ const els = {
   simPhaseBV: document.getElementById("simPhaseBV"),
   simPhaseC: document.getElementById("simPhaseC"),
   simPhaseCV: document.getElementById("simPhaseCV"),
+  simVoltage: document.getElementById("simVoltage"),
+  simVoltageV: document.getElementById("simVoltageV"),
   simAmbient: document.getElementById("simAmbient"),
   simAmbientV: document.getElementById("simAmbientV"),
   simWind: document.getElementById("simWind"),
@@ -977,7 +979,7 @@ function simValues() {
     phase_c_current: parseFloat(els.simPhaseC.value),
     ambient_temp: parseFloat(els.simAmbient.value),
     wind_speed: parseFloat(els.simWind.value),
-    voltage_v: 230.0,
+    voltage_v: parseFloat(els.simVoltage.value),
   };
 }
 
@@ -1053,6 +1055,7 @@ function init() {
   bindSimSlider(els.simPhaseA, els.simPhaseAV, " A", 1);
   bindSimSlider(els.simPhaseB, els.simPhaseBV, " A", 1);
   bindSimSlider(els.simPhaseC, els.simPhaseCV, " A", 1);
+  bindSimSlider(els.simVoltage, els.simVoltageV, " V", 0);
   bindSimSlider(els.simAmbient, els.simAmbientV, " deg C", 1);
   bindSimSlider(els.simWind, els.simWindV, " m/s", 1);
   if (els.btnSimSend) els.btnSimSend.addEventListener("click", sendSimulation);
