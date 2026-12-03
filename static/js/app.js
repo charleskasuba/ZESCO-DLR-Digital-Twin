@@ -39,6 +39,7 @@ const state = {
   lines: [],
   activeLineId: null,
   activeRating: null,
+  simStreamTimer: null,
 };
 
 const els = {
@@ -107,6 +108,27 @@ const els = {
   voltageToggles: document.getElementById("voltageToggles"),
   networkTableWrap: document.getElementById("networkTableWrap"),
   networkLoading: document.getElementById("networkLoading"),
+  simPhaseA: document.getElementById("simPhaseA"),
+  simPhaseAV: document.getElementById("simPhaseAV"),
+  simPhaseB: document.getElementById("simPhaseB"),
+  simPhaseBV: document.getElementById("simPhaseBV"),
+  simPhaseC: document.getElementById("simPhaseC"),
+  simPhaseCV: document.getElementById("simPhaseCV"),
+  simAmbient: document.getElementById("simAmbient"),
+  simAmbientV: document.getElementById("simAmbientV"),
+  simWind: document.getElementById("simWind"),
+  simWindV: document.getElementById("simWindV"),
+  btnSimSend: document.getElementById("btnSimSend"),
+  btnSimStream: document.getElementById("btnSimStream"),
+  simIA: document.getElementById("simIA"),
+  simIB: document.getElementById("simIB"),
+  simIC: document.getElementById("simIC"),
+  simP: document.getElementById("simP"),
+  simV: document.getElementById("simV"),
+  simT: document.getElementById("simT"),
+  simDyn: document.getElementById("simDyn"),
+  simStatus: document.getElementById("simStatus"),
+  simSag: document.getElementById("simSag"),
 };
 
 const charts = {};
@@ -938,6 +960,87 @@ async function loadNationalNetwork() {
   }
 }
 
+/* ----------------------- 3-phase simulation ----------------------- */
+function bindSimSlider(inputEl, valueEl, unit, decimals) {
+  if (!inputEl) return;
+  const sync = () => {
+    valueEl.textContent = parseFloat(inputEl.value).toFixed(decimals) + unit;
+  };
+  inputEl.addEventListener("input", sync);
+  sync();
+}
+
+function simValues() {
+  return {
+    phase_a_current: parseFloat(els.simPhaseA.value),
+    phase_b_current: parseFloat(els.simPhaseB.value),
+    phase_c_current: parseFloat(els.simPhaseC.value),
+    ambient_temp: parseFloat(els.simAmbient.value),
+    wind_speed: parseFloat(els.simWind.value),
+    voltage_v: 230.0,
+  };
+}
+
+function renderSimulation(rec) {
+  if (!rec || rec.phase_a_current == null) return;
+  if (els.simIA) els.simIA.textContent = Number(rec.phase_a_current).toFixed(2) + " A";
+  if (els.simIB) els.simIB.textContent = Number(rec.phase_b_current).toFixed(2) + " A";
+  if (els.simIC) els.simIC.textContent = Number(rec.phase_c_current).toFixed(2) + " A";
+  if (els.simP) els.simP.textContent = Number(rec.power_w || 0).toFixed(0) + " W";
+  if (els.simV) els.simV.textContent = Number(rec.voltage_v || 0).toFixed(1) + " V";
+  if (els.simT) els.simT.textContent = Number(rec.conductor_temp).toFixed(1) + " deg C";
+  if (els.simDyn) els.simDyn.textContent = "DLR " + Number(rec.dynamic_rating).toFixed(1) + " A";
+  if (els.simSag) {
+    els.simSag.textContent = rec.sag_m == null
+      ? "sag -- m"
+      : "sag " + Number(rec.sag_m).toFixed(2) + " m";
+  }
+  if (els.simStatus) {
+    const st = rec.status || "--";
+    els.simStatus.textContent = st;
+    els.simStatus.className =
+      "metric-value " +
+      (st === "CRITICAL" ? "accent-bad" : st === "WARNING" ? "accent-warn" : "accent-good");
+  }
+}
+
+async function sendSimulation() {
+  if (els.btnSimSend) els.btnSimSend.disabled = true;
+  try {
+    const res = await fetch("/api/simulation/telemetry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(simValues()),
+    });
+    if (!res.ok) throw new Error("simulation POST failed: " + res.status);
+    renderSimulation(await res.json());
+  } catch (err) {
+    /* keep simulation failures local to its section */
+  } finally {
+    if (els.btnSimSend) els.btnSimSend.disabled = false;
+  }
+}
+
+function toggleSimStream() {
+  if (state.simStreamTimer) {
+    clearInterval(state.simStreamTimer);
+    state.simStreamTimer = null;
+    els.btnSimStream.innerHTML = '<i class="fa-solid fa-play"></i> Auto Stream';
+    return;
+  }
+  state.simStreamTimer = setInterval(sendSimulation, 4000);
+  els.btnSimStream.innerHTML = '<i class="fa-solid fa-pause"></i> Stop Stream';
+}
+
+async function loadSimulation() {
+  try {
+    const rec = await getJSON("/api/simulation/latest");
+    renderSimulation(rec);
+  } catch (err) {
+    /* simulation is best-effort */
+  }
+}
+
 /* ----------------------- init ----------------------- */
 function init() {
   initCharts();
@@ -945,6 +1048,17 @@ function init() {
   setInterval(updateClock, 1000);
 
   els.btnLineApply.addEventListener("click", applyLine);
+
+  // 3-phase simulation controls
+  bindSimSlider(els.simPhaseA, els.simPhaseAV, " A", 1);
+  bindSimSlider(els.simPhaseB, els.simPhaseBV, " A", 1);
+  bindSimSlider(els.simPhaseC, els.simPhaseCV, " A", 1);
+  bindSimSlider(els.simAmbient, els.simAmbientV, " deg C", 1);
+  bindSimSlider(els.simWind, els.simWindV, " m/s", 1);
+  if (els.btnSimSend) els.btnSimSend.addEventListener("click", sendSimulation);
+  if (els.btnSimStream) els.btnSimStream.addEventListener("click", toggleSimStream);
+  loadSimulation();
+  setInterval(loadSimulation, 6000);
 
   // Alarm sound toggle (browsers require a user gesture before audio)
   if (els.soundToggle) {

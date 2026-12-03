@@ -54,6 +54,25 @@ CREATE TABLE IF NOT EXISTS events (
     level     TEXT NOT NULL,
     message   TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS simulation (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp      TEXT NOT NULL,
+    phase_a_current REAL,
+    phase_b_current REAL,
+    phase_c_current REAL,
+    voltage_v      REAL,
+    power_w        REAL,
+    ambient_temp   REAL,
+    wind_speed     REAL,
+    conductor_temp REAL,
+    sag_m          REAL,
+    clearance_m    REAL,
+    static_rating  REAL,
+    dynamic_rating REAL,
+    capacity_gain_pct REAL,
+    status         TEXT NOT NULL
+);
 """
 
 # Columns added after the first release of the schema. Older telemetry.db
@@ -162,6 +181,62 @@ def purge_non_esp32() -> int:
         )
         conn.commit()
         return cur.rowcount
+    finally:
+        conn.close()
+
+
+def insert_simulation(record: dict) -> int:
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            """INSERT INTO simulation
+               (timestamp, phase_a_current, phase_b_current, phase_c_current,
+                voltage_v, power_w, ambient_temp, wind_speed, conductor_temp,
+                sag_m, clearance_m, static_rating, dynamic_rating,
+                capacity_gain_pct, status)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                record["timestamp"],
+                record.get("phase_a_current"),
+                record.get("phase_b_current"),
+                record.get("phase_c_current"),
+                record.get("voltage_v"),
+                record.get("power_w"),
+                record.get("ambient_temp"),
+                record.get("wind_speed"),
+                record.get("conductor_temp"),
+                record.get("sag_m"),
+                record.get("clearance_m"),
+                record.get("static_rating"),
+                record.get("dynamic_rating"),
+                record.get("capacity_gain_pct"),
+                record["status"],
+            ),
+        )
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def latest_simulation():
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT * FROM simulation ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def simulation_history(limit: int = 60):
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM (SELECT * FROM simulation ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id ASC",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()
 

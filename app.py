@@ -194,6 +194,37 @@ class TelemetryOut(Schema):
     status = fields.String()
 
 
+class SimulationIn(Schema):
+    phase_a_current = fields.Float(load_default=5.0, metadata={"description": "Phase A current (A)"})
+    phase_b_current = fields.Float(load_default=5.0, metadata={"description": "Phase B current (A)"})
+    phase_c_current = fields.Float(load_default=5.0, metadata={"description": "Phase C current (A)"})
+    voltage_v = fields.Float(load_default=230.0, metadata={"description": "Line voltage (V)"})
+    ambient_temp = fields.Float(load_default=26.0, metadata={"description": "Ambient temp (deg C)"})
+    wind_speed = fields.Float(load_default=2.0, metadata={"description": "Wind speed (m/s)"})
+    conductor_temp = fields.Float(allow_none=True, metadata={"description": "Conductor temp (deg C)"})
+    sag_m = fields.Float(allow_none=True, metadata={"description": "Sag (m)"})
+    clearance_m = fields.Float(allow_none=True, metadata={"description": "Clearance (m)"})
+
+
+class SimulationOut(Schema):
+    id = fields.Integer()
+    timestamp = fields.String()
+    phase_a_current = fields.Float()
+    phase_b_current = fields.Float()
+    phase_c_current = fields.Float()
+    voltage_v = fields.Float()
+    power_w = fields.Float()
+    ambient_temp = fields.Float()
+    wind_speed = fields.Float()
+    conductor_temp = fields.Float()
+    sag_m = fields.Float()
+    clearance_m = fields.Float()
+    static_rating = fields.Float()
+    dynamic_rating = fields.Float()
+    capacity_gain_pct = fields.Float()
+    status = fields.String()
+
+
 class HealthOut(Schema):
     status = fields.String()
     time = fields.String()
@@ -650,6 +681,75 @@ def telemetry_export():
 
 
 # ----------------------------------------------------------------------
+# 3-phase line simulation (separate demo data, never mixed with live ESP32)
+# ----------------------------------------------------------------------
+@app.post("/api/simulation/telemetry")
+@app.input(SimulationIn)
+@app.output(SimulationOut, status_code=201)
+def simulate_reading(json_data: dict):
+    """Generate and store a tagged 3-phase simulation snapshot."""
+    ia = _num(json_data.get("phase_a_current"), 0.0)
+    ib = _num(json_data.get("phase_b_current"), 0.0)
+    ic = _num(json_data.get("phase_c_current"), 0.0)
+    voltage = _num(json_data.get("voltage_v"), 230.0)
+    ambient = _num(json_data.get("ambient_temp"), 26.0)
+    wind = _num(json_data.get("wind_speed"), 2.0)
+    worst = max(ia, ib, ic)
+
+    conductor = json_data.get("conductor_temp")
+    if conductor is None or float(conductor) <= 0:
+        # Demo thermal response: hotter as the phase current rises.
+        conductor = ambient + min(45.0, worst * 2.5)
+    conductor = round(_num(conductor, ambient), 2)
+
+    sag = json_data.get("sag_m")
+    if sag is None:
+        sag = round(max(0.0, min(0.20, (conductor - 45.0) * 0.006)), 3)
+    else:
+        sag = round(_num(sag), 3)
+    clearance = json_data.get("clearance_m")
+    if clearance is None:
+        clearance = round(max(0.0, 0.40 - sag), 3)
+    else:
+        clearance = round(_num(clearance), 3)
+
+    dynamic = proto.dynamic_rating(conductor, ambient, wind, sag, clearance)
+    rec = {
+        "timestamp": db.message_timestamp(),
+        "phase_a_current": round(ia, 2),
+        "phase_b_current": round(ib, 2),
+        "phase_c_current": round(ic, 2),
+        "voltage_v": round(voltage, 1),
+        "power_w": round(voltage * (ia + ib + ic) * 0.95, 1),
+        "ambient_temp": round(ambient, 1),
+        "wind_speed": round(wind, 1),
+        "conductor_temp": conductor,
+        "sag_m": sag,
+        "clearance_m": clearance,
+        "static_rating": proto.STATIC_LIMIT_A,
+        "dynamic_rating": dynamic,
+        "capacity_gain_pct": proto.capacity_gain_pct(dynamic),
+        "status": proto.classify(worst, conductor, dynamic, sag, clearance, False),
+    }
+    rec["id"] = db.insert_simulation(rec)
+    return rec
+
+
+@app.get("/api/simulation/latest")
+@app.output(SimulationOut)
+def simulation_latest():
+    row = db.latest_simulation()
+    return row or {"status": "OK"}
+
+
+@app.get("/api/simulation/history")
+@app.output(SimulationOut(many=True))
+def simulation_history():
+    limit = min(int(request.args.get("limit", 60)), 500)
+    return db.simulation_history(limit)
+
+
+# ----------------------------------------------------------------------
 # DLR engine endpoints
 # ----------------------------------------------------------------------
 @app.get("/api/dlr/rating")
@@ -884,6 +984,8 @@ def api_index():
             "health": "/api/health",
             "ingest_telemetry": "POST /api/telemetry",
             "device_status": "/api/device/status",
+            "simulation_ingest": "POST /api/simulation/telemetry",
+            "simulation_latest": "/api/simulation/latest",
             "latest": "/api/telemetry/latest",
             "history": "/api/telemetry/history",
             "events": "/api/telemetry/events",
