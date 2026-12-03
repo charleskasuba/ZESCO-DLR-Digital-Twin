@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS simulation (
     phase_a_current REAL,
     phase_b_current REAL,
     phase_c_current REAL,
+    phase_a_voltage REAL,
+    phase_b_voltage REAL,
+    phase_c_voltage REAL,
     voltage_v      REAL,
     power_w        REAL,
     ambient_temp   REAL,
@@ -96,6 +99,12 @@ TELEMETRY_COLUMNS = {
     "cond2_status": "TEXT",
 }
 
+SIMULATION_COLUMNS = {
+    "phase_a_voltage": "REAL",
+    "phase_b_voltage": "REAL",
+    "phase_c_voltage": "REAL",
+}
+
 
 def _connect():
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -105,11 +114,16 @@ def _connect():
 
 
 def _migrate(conn):
-    """Add any columns missing from a telemetry table created by an older build."""
+    """Add any columns missing from tables created by an older build."""
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(telemetry)")}
     for name, decl in TELEMETRY_COLUMNS.items():
         if name not in existing:
             conn.execute(f"ALTER TABLE telemetry ADD COLUMN {name} {decl}")
+
+    sim_existing = {row["name"] for row in conn.execute("PRAGMA table_info(simulation)")}
+    for name, decl in SIMULATION_COLUMNS.items():
+        if name not in sim_existing:
+            conn.execute(f"ALTER TABLE simulation ADD COLUMN {name} {decl}")
 
 
 def init_db():
@@ -191,15 +205,19 @@ def insert_simulation(record: dict) -> int:
         cur = conn.execute(
             """INSERT INTO simulation
                (timestamp, phase_a_current, phase_b_current, phase_c_current,
+                phase_a_voltage, phase_b_voltage, phase_c_voltage,
                 voltage_v, power_w, ambient_temp, wind_speed, conductor_temp,
                 sag_m, clearance_m, static_rating, dynamic_rating,
                 capacity_gain_pct, status)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 record["timestamp"],
                 record.get("phase_a_current"),
                 record.get("phase_b_current"),
                 record.get("phase_c_current"),
+                record.get("phase_a_voltage"),
+                record.get("phase_b_voltage"),
+                record.get("phase_c_voltage"),
                 record.get("voltage_v"),
                 record.get("power_w"),
                 record.get("ambient_temp"),

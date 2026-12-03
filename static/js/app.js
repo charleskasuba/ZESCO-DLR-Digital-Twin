@@ -40,6 +40,7 @@ const state = {
   activeLineId: null,
   activeRating: null,
   simStreamTimer: null,
+  simLineName: null,
 };
 
 const els = {
@@ -114,8 +115,13 @@ const els = {
   simPhaseBV: document.getElementById("simPhaseBV"),
   simPhaseC: document.getElementById("simPhaseC"),
   simPhaseCV: document.getElementById("simPhaseCV"),
-  simVoltage: document.getElementById("simVoltage"),
-  simVoltageV: document.getElementById("simVoltageV"),
+  simVA: document.getElementById("simVA"),
+  simVB: document.getElementById("simVB"),
+  simVC: document.getElementById("simVC"),
+  simVVA: document.getElementById("simVVA"),
+  simVVB: document.getElementById("simVVB"),
+  simVVC: document.getElementById("simVVC"),
+  simLineMeta: document.getElementById("simLineMeta"),
   simAmbient: document.getElementById("simAmbient"),
   simAmbientV: document.getElementById("simAmbientV"),
   simWind: document.getElementById("simWind"),
@@ -656,6 +662,7 @@ async function loadAll() {
     state.forecast = forecast;
     state.ai.site = site;
     state.activeRating = health.twin && health.twin.static_rating_a;
+    applySimLineLimits(health.twin);
 
     if (site && site.openinframap_url) {
       els.openinfraLink.href = site.openinframap_url;
@@ -977,10 +984,62 @@ function simValues() {
     phase_a_current: parseFloat(els.simPhaseA.value),
     phase_b_current: parseFloat(els.simPhaseB.value),
     phase_c_current: parseFloat(els.simPhaseC.value),
+    phase_a_voltage: parseFloat(els.simVA.value) || 0,
+    phase_b_voltage: parseFloat(els.simVB.value) || 0,
+    phase_c_voltage: parseFloat(els.simVC.value) || 0,
     ambient_temp: parseFloat(els.simAmbient.value),
     wind_speed: parseFloat(els.simWind.value),
-    voltage_v: parseFloat(els.simVoltage.value),
   };
+}
+
+function formatPower(watts) {
+  const w = Number(watts) || 0;
+  if (Math.abs(w) >= 1e6) return (w / 1e6).toFixed(2) + " MW";
+  if (Math.abs(w) >= 1e3) return (w / 1e3).toFixed(1) + " kW";
+  return w.toFixed(0) + " W";
+}
+
+function applySimLineLimits(twin) {
+  if (!twin) return;
+  const staticA = Number(twin.line_static_rating_a || twin.static_rating_a || 600);
+  const voltageKv = Number(twin.voltage_kv || 0);
+  const maxTemp = Number(twin.line_max_temp_c || twin.max_temp_c || 75);
+  const phaseV = voltageKv > 0 ? (voltageKv * 1000) / Math.sqrt(3) : 230;
+  const maxA = Math.max(20, Math.ceil((staticA * 1.2) / 10) * 10);
+
+  [["simPhaseA", "simPhaseAV"], ["simPhaseB", "simPhaseBV"], ["simPhaseC", "simPhaseCV"]].forEach(
+    ([id, lab]) => {
+      const el = els[id];
+      if (el) el.max = maxA;
+      if (el && parseFloat(el.value) > maxA) {
+        el.value = maxA;
+        if (els[lab]) els[lab].textContent = parseFloat(el.value).toFixed(1) + " A";
+      }
+    }
+  );
+
+  // When the operator selects a different line, re-seed the demo to that line's standards.
+  if (state.simLineName !== twin.active_line) {
+    state.simLineName = twin.active_line;
+    const base = Math.max(1, Math.round(staticA * 0.6));
+    [["simPhaseA", "simPhaseAV"], ["simPhaseB", "simPhaseBV"], ["simPhaseC", "simPhaseCV"]].forEach(
+      ([id, lab]) => {
+        const el = els[id];
+        if (!el) return;
+        el.value = Math.min(base, maxA);
+        if (els[lab]) els[lab].textContent = parseFloat(el.value).toFixed(1) + " A";
+      }
+    );
+    [els.simVA, els.simVB, els.simVC].forEach((el) => {
+      if (el) el.value = Math.round(phaseV);
+    });
+  }
+
+  if (els.simLineMeta) {
+    els.simLineMeta.textContent =
+      "Selected line: " + twin.active_line + " — " + voltageKv + " kV, static " +
+      staticA + " A, max " + maxTemp + " °C. Conditions use this line's standards.";
+  }
 }
 
 function renderSimulation(rec) {
@@ -988,8 +1047,11 @@ function renderSimulation(rec) {
   if (els.simIA) els.simIA.textContent = Number(rec.phase_a_current).toFixed(2) + " A";
   if (els.simIB) els.simIB.textContent = Number(rec.phase_b_current).toFixed(2) + " A";
   if (els.simIC) els.simIC.textContent = Number(rec.phase_c_current).toFixed(2) + " A";
-  if (els.simP) els.simP.textContent = Number(rec.power_w || 0).toFixed(0) + " W";
-  if (els.simV) els.simV.textContent = Number(rec.voltage_v || 0).toFixed(1) + " V";
+  if (els.simVVA) els.simVVA.textContent = rec.phase_a_voltage != null ? Number(rec.phase_a_voltage).toFixed(1) + " V" : "-- V";
+  if (els.simVVB) els.simVVB.textContent = rec.phase_b_voltage != null ? Number(rec.phase_b_voltage).toFixed(1) + " V" : "-- V";
+  if (els.simVVC) els.simVVC.textContent = rec.phase_c_voltage != null ? Number(rec.phase_c_voltage).toFixed(1) + " V" : "-- V";
+  if (els.simP) els.simP.textContent = formatPower(rec.power_w);
+  if (els.simV) els.simV.textContent = "avg " + Number(rec.voltage_v || 0).toFixed(0) + " V";
   if (els.simT) els.simT.textContent = Number(rec.conductor_temp).toFixed(1) + " deg C";
   if (els.simDyn) els.simDyn.textContent = "DLR " + Number(rec.dynamic_rating).toFixed(1) + " A";
   if (els.simSag) {
@@ -1055,7 +1117,6 @@ function init() {
   bindSimSlider(els.simPhaseA, els.simPhaseAV, " A", 1);
   bindSimSlider(els.simPhaseB, els.simPhaseBV, " A", 1);
   bindSimSlider(els.simPhaseC, els.simPhaseCV, " A", 1);
-  bindSimSlider(els.simVoltage, els.simVoltageV, " V", 0);
   bindSimSlider(els.simAmbient, els.simAmbientV, " deg C", 1);
   bindSimSlider(els.simWind, els.simWindV, " m/s", 1);
   if (els.btnSimSend) els.btnSimSend.addEventListener("click", sendSimulation);

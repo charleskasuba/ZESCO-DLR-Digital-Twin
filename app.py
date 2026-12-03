@@ -23,6 +23,7 @@ import random
 from datetime import datetime, timedelta, timezone
 
 from apiflask import APIFlask, Schema, fields
+from marshmallow import EXCLUDE
 
 from flask import Response, redirect, render_template, request, session, url_for
 
@@ -92,6 +93,9 @@ _ACTIVE_LINE = na.line(_ACTIVE_LINE_ID)
 # Schemas (used for API validation + auto OpenAPI docs)
 # ----------------------------------------------------------------------
 class TelemetryIn(Schema):
+    class Meta:
+        unknown = EXCLUDE
+
     # The ESP32 always sends these keys, but any sensor may report null.
     conductor_temp = fields.Float(
         allow_none=True, metadata={"description": "Conductor (wire) temp (deg C)"}
@@ -195,10 +199,15 @@ class TelemetryOut(Schema):
 
 
 class SimulationIn(Schema):
+    class Meta:
+        unknown = EXCLUDE
+
     phase_a_current = fields.Float(load_default=5.0, metadata={"description": "Phase A current (A)"})
     phase_b_current = fields.Float(load_default=5.0, metadata={"description": "Phase B current (A)"})
     phase_c_current = fields.Float(load_default=5.0, metadata={"description": "Phase C current (A)"})
-    voltage_v = fields.Float(load_default=230.0, metadata={"description": "Line voltage (V)"})
+    phase_a_voltage = fields.Float(allow_none=True, metadata={"description": "Phase A voltage (V)"})
+    phase_b_voltage = fields.Float(allow_none=True, metadata={"description": "Phase B voltage (V)"})
+    phase_c_voltage = fields.Float(allow_none=True, metadata={"description": "Phase C voltage (V)"})
     ambient_temp = fields.Float(load_default=26.0, metadata={"description": "Ambient temp (deg C)"})
     wind_speed = fields.Float(load_default=2.0, metadata={"description": "Wind speed (m/s)"})
     conductor_temp = fields.Float(allow_none=True, metadata={"description": "Conductor temp (deg C)"})
@@ -212,6 +221,9 @@ class SimulationOut(Schema):
     phase_a_current = fields.Float()
     phase_b_current = fields.Float()
     phase_c_current = fields.Float()
+    phase_a_voltage = fields.Float()
+    phase_b_voltage = fields.Float()
+    phase_c_voltage = fields.Float()
     voltage_v = fields.Float()
     power_w = fields.Float()
     ambient_temp = fields.Float()
@@ -299,6 +311,8 @@ def health():
             "static_rating_a": proto.STATIC_LIMIT_A,
             "trip_limit_a": proto.TRIP_LIMIT_A,
             "max_temp_c": proto.TEMP_MAX_C,
+            "line_static_rating_a": twin.static_rating,
+            "line_max_temp_c": twin.max_temp,
             "span_m": twin.span_length,
             "standard": "IEEE Std 738 (prototype-scaled)",
             "active_line": _ACTIVE_LINE["name"],
@@ -687,49 +701,74 @@ def telemetry_export():
 @app.input(SimulationIn)
 @app.output(SimulationOut, status_code=201)
 def simulate_reading(json_data: dict):
-    """Generate and store a tagged 3-phase simulation snapshot."""
+    """Generate and store a tagged 3-phase simulation using the selected line.
+
+    Conditions are judged per phase against the active line's static and
+    dynamic ampacity (not the single-phase prototype 12 A limits).
+    """
     ia = _num(json_data.get("phase_a_current"), 0.0)
     ib = _num(json_data.get("phase_b_current"), 0.0)
     ic = _num(json_data.get("phase_c_current"), 0.0)
-    voltage = _num(json_data.get("voltage_v"), 230.0)
     ambient = _num(json_data.get("ambient_temp"), 26.0)
     wind = _num(json_data.get("wind_speed"), 2.0)
     worst = max(ia, ib, ic)
 
+    # Per-phase voltage defaults to the selected line's phase voltage.
+    phase_v = _ACTIVE_LINE["voltage_kv"] * 1000.0 / math.sqrt(3.0)
+    va = json_data.get("phase_a_voltage")
+    vb = json_data.get("phase_b_voltage")
+    vc = json_data.get("phase_c_voltage")
+    va = phase_v if va is None else _num(va, phase_v)
+    vb = phase_v if vb is None else _num(vb, phase_v)
+    vc = phase_v if vc is None else _num(vc, phase_v)
+
+    static = twin.static_rating
+    max_temp = twin.max_temp
+    dynamic = twin.calculate_dynamic_rating(ambient, wind)
+
     conductor = json_data.get("conductor_temp")
     if conductor is None or float(conductor) <= 0:
-        # Demo thermal response: hotter as the phase current rises.
-        conductor = ambient + min(45.0, worst * 2.5)
+        conductor = twin.predict_temperature(worst, ambient, wind)
     conductor = round(_num(conductor, ambient), 2)
 
     sag = json_data.get("sag_m")
-    if sag is None:
-        sag = round(max(0.0, min(0.20, (conductor - 45.0) * 0.006)), 3)
-    else:
-        sag = round(_num(sag), 3)
+    sag = twin.estimate_sag(conductor) if sag is None else round(_num(sag), 3)
     clearance = json_data.get("clearance_m")
-    if clearance is None:
-        clearance = round(max(0.0, 0.40 - sag), 3)
-    else:
-        clearance = round(_num(clearance), 3)
+    clearance = (
+        twin.estimate_clearance(conductor)
+        if clearance is None
+        else round(_num(clearance), 3)
+    )
 
-    dynamic = proto.dynamic_rating(conductor, ambient, wind, sag, clearance)
+    # 3-phase judgement: worst phase vs the selected line's ratings.
+    if worst > dynamic or conductor > max_temp:
+        status = "CRITICAL"
+    elif worst > static:
+        status = "WARNING"
+    else:
+        status = "OK"
+
+    pf = 0.95
+    power = (va * ia + vb * ib + vc * ic) * pf
     rec = {
         "timestamp": db.message_timestamp(),
         "phase_a_current": round(ia, 2),
         "phase_b_current": round(ib, 2),
         "phase_c_current": round(ic, 2),
-        "voltage_v": round(voltage, 1),
-        "power_w": round(voltage * (ia + ib + ic) * 0.95, 1),
+        "phase_a_voltage": round(va, 1),
+        "phase_b_voltage": round(vb, 1),
+        "phase_c_voltage": round(vc, 1),
+        "voltage_v": round((va + vb + vc) / 3.0, 1),
+        "power_w": round(power, 1),
         "ambient_temp": round(ambient, 1),
         "wind_speed": round(wind, 1),
         "conductor_temp": conductor,
         "sag_m": sag,
         "clearance_m": clearance,
-        "static_rating": proto.STATIC_LIMIT_A,
+        "static_rating": static,
         "dynamic_rating": dynamic,
-        "capacity_gain_pct": proto.capacity_gain_pct(dynamic),
-        "status": proto.classify(worst, conductor, dynamic, sag, clearance, False),
+        "capacity_gain_pct": twin.capacity_gain_pct(dynamic, static),
+        "status": status,
     }
     rec["id"] = db.insert_simulation(rec)
     return rec
