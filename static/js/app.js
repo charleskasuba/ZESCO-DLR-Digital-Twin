@@ -35,11 +35,6 @@ const state = {
   lineLayer: null,
   startMarker: null,
   endMarker: null,
-  userMarker: null,
-  userCircle: null,
-  userGps: null,
-  userCentered: false,
-  geoWatchId: null,
   drawnLineId: null,
   lines: [],
   activeLineId: null,
@@ -81,12 +76,6 @@ const els = {
   devEnergy: document.getElementById("devEnergy"),
   devPf: document.getElementById("devPf"),
   devRelay: document.getElementById("devRelay"),
-  gpsStatus: document.getElementById("gpsStatus"),
-  gpsLat: document.getElementById("gpsLat"),
-  gpsLon: document.getElementById("gpsLon"),
-  gpsAcc: document.getElementById("gpsAcc"),
-  gpsTime: document.getElementById("gpsTime"),
-  gpsLocate: document.getElementById("gpsLocate"),
   c1Status: document.getElementById("c1Status"),
   c1Sag: document.getElementById("c1Sag"),
   c1Clr: document.getElementById("c1Clr"),
@@ -603,107 +592,6 @@ function renderDeviceStatus(status) {
   els.devRelay.className = rec.relay_tripped ? "accent-bad" : "accent-good";
 }
 
-/* ----------------------- browser GPS location ----------------------- */
-function setGpsStatus(text, kind) {
-  if (!els.gpsStatus) return;
-  els.gpsStatus.textContent = text;
-  els.gpsStatus.className = kind || "";
-}
-
-function onGpsSuccess(pos) {
-  const { latitude, longitude, accuracy } = pos.coords;
-  state.userGps = { lat: latitude, lon: longitude, accuracy: accuracy };
-
-  if (els.gpsLat) els.gpsLat.textContent = latitude.toFixed(6);
-  if (els.gpsLon) els.gpsLon.textContent = longitude.toFixed(6);
-  if (els.gpsAcc) els.gpsAcc.textContent = Math.round(accuracy) + " m";
-  if (els.gpsTime) {
-    els.gpsTime.textContent = new Date().toLocaleTimeString("en-GB", { hour12: false });
-  }
-  setGpsStatus("Fix acquired", "accent-good");
-  plotUserLocation(true);
-}
-
-function onGpsError(err) {
-  const messages = {
-    1: "Permission denied - allow location access",
-    2: "Position unavailable",
-    3: "Timed out - retrying",
-  };
-  setGpsStatus(messages[err.code] || ("GPS error: " + err.message), "accent-bad");
-}
-
-function plotUserLocation(center) {
-  if (!state.map || !window.L || !state.userGps) return;
-  const { lat, lon, accuracy } = state.userGps;
-
-  const icon = L.divIcon({
-    className: "",
-    html: '<div class="gps-marker"><i class="fa-solid fa-location-crosshairs"></i></div>',
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
-  });
-  const popup =
-    "<b>Your exact location</b><br>" +
-    Number(lat).toFixed(6) + ", " + Number(lon).toFixed(6) +
-    "<br>Accuracy: " + Math.round(accuracy) + " m";
-
-  if (state.userMarker) {
-    state.userMarker.setLatLng([lat, lon]);
-    state.userMarker.setPopupContent(popup);
-  } else {
-    state.userMarker = L.marker([lat, lon], { icon: icon })
-      .addTo(state.map)
-      .bindPopup(popup);
-  }
-
-  if (state.userCircle) {
-    state.userCircle.setLatLng([lat, lon]).setRadius(Math.max(accuracy, 5));
-  } else {
-    state.userCircle = L.circle([lat, lon], {
-      radius: Math.max(accuracy, 5),
-      color: "#38bdf8",
-      weight: 1,
-      fillColor: "#38bdf8",
-      fillOpacity: 0.08,
-    }).addTo(state.map);
-  }
-
-  if (center && !state.userCentered) {
-    state.userCentered = true;
-    state.map.setView([lat, lon], 18);
-  }
-}
-
-function locateMe() {
-  if (!navigator.geolocation) {
-    setGpsStatus("GPS not supported by this browser", "accent-bad");
-    return;
-  }
-  setGpsStatus("Locating...", "accent-warn");
-  if (state.userGps) {
-    state.map && state.map.setView([state.userGps.lat, state.userGps.lon], 18);
-  }
-  navigator.geolocation.getCurrentPosition(onGpsSuccess, onGpsError, {
-    enableHighAccuracy: true,
-    timeout: 20000,
-    maximumAge: 0,
-  });
-}
-
-function startGeolocation() {
-  if (!navigator.geolocation) {
-    setGpsStatus("GPS not supported by this browser", "accent-bad");
-    return;
-  }
-  if (state.geoWatchId != null) return;
-  state.geoWatchId = navigator.geolocation.watchPosition(onGpsSuccess, onGpsError, {
-    enableHighAccuracy: true,
-    timeout: 20000,
-    maximumAge: 5000,
-  });
-}
-
 function renderEvents(events) {
   els.eventList.innerHTML = "";
   if (!events.length) {
@@ -762,7 +650,6 @@ async function loadAll() {
     updateSagChart();
     updateForecastChart(forecast);
     initMap(site);
-    plotUserLocation(true);
 
     if (state.lines && state.activeLineId) {
       renderLineMeta(state.activeLineId);
@@ -1066,12 +953,6 @@ function init() {
   updateSoundButton();
   document.addEventListener("pointerdown", ensureAudio, { passive: true });
   document.addEventListener("keydown", ensureAudio);
-
-  // Browser GPS location
-  if (els.gpsLocate) {
-    els.gpsLocate.addEventListener("click", locateMe);
-  }
-  startGeolocation();
 
   // AI assistant chat
   els.chatSend.addEventListener("click", () => {

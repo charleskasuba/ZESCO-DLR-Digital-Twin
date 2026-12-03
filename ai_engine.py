@@ -386,9 +386,8 @@ def _answer(query, ctx):
 
     if has("where", "location", "located", "gps", "coordinate", "latitude", "longitude"):
         return (
-            "Your exact position is shown on the dashboard using this device's GPS "
-            f"(browser location). Reference line site: {SITE_NAME} at "
-            f"{SITE_LAT:.5f}, {SITE_LON:.5f}."
+            f"The monitored line site is {SITE_NAME} at {SITE_LAT:.5f}, {SITE_LON:.5f}. "
+            "The active line corridor is shown on the dashboard map."
         )
 
     if has("overload", "risk", "critical", "danger", "safe"):
