@@ -2,7 +2,7 @@
 
 The transmission-line IEEE 738 engine produces ampacities in the hundreds
 of amperes, which is meaningless for a 0.40 m demonstration rig protected by
-a 15 A relay. This module rescales the operational limits to safe prototype
+a 800 A relay. This module rescales the operational limits to safe prototype
 levels while preserving clear Normal / Warning / Critical bands.
 
 Bands (conductor max 75 degC):
@@ -16,7 +16,7 @@ DLR_MIN/MAX to 2-8 A if you demo with a small resistive load.
 """
 
 STATIC_LIMIT_A = 12.0   # fixed prototype static rating
-TRIP_LIMIT_A = 15.0     # ESP32 relay hard trip
+TRIP_LIMIT_A = 800.0    # ESP32 relay hard trip
 DLR_MIN_A = 6.0         # hottest / worst-sag dynamic rating
 DLR_MAX_A = 15.0        # coolest / healthy-sag dynamic rating
 

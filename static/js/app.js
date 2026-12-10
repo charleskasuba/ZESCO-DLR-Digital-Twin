@@ -6,7 +6,7 @@ const REFRESH_MS = 3000;
 // Prototype (benchtop) limits - keep in sync with prototype_limits.py
 const LIMITS = {
   staticA: 12.0,
-  tripA: 15.0,
+  tripA: 800.0,
   warnA: 10.0,
   tempWarn: 50.0,
   tempPrealarm: 65.0,
@@ -61,6 +61,8 @@ const els = {
   mDynamicSub: document.getElementById("mDynamicSub"),
   mTemp: document.getElementById("mTemp"),
   mTempSub: document.getElementById("mTempSub"),
+  mHumidity: document.getElementById("mHumidity"),
+  mHumiditySub: document.getElementById("mHumiditySub"),
   mSag: document.getElementById("mSag"),
   mClearance: document.getElementById("mClearance"),
   mVoltage: document.getElementById("mVoltage"),
@@ -74,6 +76,7 @@ const els = {
   devDeviceId: document.getElementById("devDeviceId"),
   devLastSeen: document.getElementById("devLastSeen"),
   devVoltage: document.getElementById("devVoltage"),
+  devHumidity: document.getElementById("devHumidity"),
   devPower: document.getElementById("devPower"),
   devEnergy: document.getElementById("devEnergy"),
   devPf: document.getElementById("devPf"),
@@ -185,7 +188,7 @@ function initCharts() {
       labels: [],
       datasets: [
         { label: "Conductor Temp", data: [], borderColor: "#ff7849", tension: 0.3, pointRadius: 0, borderWidth: 2.5, yAxisID: "y" },
-        { label: "Ambient Temp", data: [], borderColor: "#38bdf8", borderDash: [4, 4], pointRadius: 0, borderWidth: 2, yAxisID: "y" },
+        { label: "Ambient Temp", data: [], borderColor: "#38bdf8", tension: 0.3, spanGaps: true, pointRadius: 0, borderWidth: 2.5, yAxisID: "y" },
         { label: "Wind Speed", data: [], borderColor: "#b794f4", borderDash: [2, 3], pointRadius: 0, borderWidth: 1.5, yAxisID: "y2" },
       ],
     },
@@ -217,7 +220,7 @@ function initCharts() {
       datasets: [
         { label: "Forecast Dynamic Rating", data: [], borderColor: "#2ecc71", fill: true, backgroundColor: "rgba(46,204,113,0.14)", tension: 0.3, pointRadius: 2, borderWidth: 2.5, yAxisID: "y" },
         { label: "Static Rating", data: [], borderColor: "#e63946", borderDash: [6, 4], pointRadius: 0, borderWidth: 2, yAxisID: "y" },
-        { label: "Ambient", data: [], borderColor: "#38bdf8", pointRadius: 0, borderWidth: 1.5, yAxisID: "y2" },
+        { label: "Ambient", data: [], borderColor: "#38bdf8", tension: 0.3, spanGaps: true, pointRadius: 0, borderWidth: 2.5, yAxisID: "y2" },
         { label: "Wind Speed", data: [], borderColor: "#a78bfa", borderDash: [3, 3], pointRadius: 0, borderWidth: 1.5, yAxisID: "y3" },
       ],
     },
@@ -541,6 +544,16 @@ function renderMetrics(rec, online = true) {
     "metric-sub " +
     (temp >= LIMITS.tempPrealarm ? "accent-bad" : temp >= LIMITS.tempWarn ? "accent-warn" : "");
 
+  const humidity = rec.humidity == null ? null : Number(rec.humidity);
+  if (els.mHumidity) {
+    els.mHumidity.textContent =
+      humidity != null && isFinite(humidity) ? humidity.toFixed(1) + " %" : "-- %";
+  }
+  if (els.mHumiditySub) {
+    els.mHumiditySub.textContent =
+      humidity != null && isFinite(humidity) ? "from ESP32 DHT22" : "waiting for sensor";
+  }
+
   els.mSag.textContent = sag != null && isFinite(sag) ? sag.toFixed(2) + " m" : "-- m";
   els.mSag.className = "metric-value " + (sag >= LIMITS.sagCrit ? "accent-bad" : sag >= LIMITS.sagWarn ? "accent-warn" : "");
   els.mClearance.textContent = clearance != null && isFinite(clearance)
@@ -614,6 +627,7 @@ function renderDeviceStatus(status) {
     : "never";
 
   els.devVoltage.textContent = rec.voltage_v != null ? Number(rec.voltage_v).toFixed(1) + " V" : "--";
+  els.devHumidity.textContent = rec.humidity != null ? Number(rec.humidity).toFixed(1) + " %" : "--";
   els.devPower.textContent = rec.power_w != null ? Number(rec.power_w).toFixed(1) + " W" : "--";
   els.devEnergy.textContent = rec.energy_kwh != null ? Number(rec.energy_kwh).toFixed(3) + " kWh" : "--";
   els.devPf.textContent = rec.pf != null ? Number(rec.pf).toFixed(2) : "--";
