@@ -67,7 +67,7 @@ LINES_330KV = [
     {"id": "kabwe_kit3", "name": "Kabwe - Kitwe 3", "voltage_kv": 330, "length_km": 211.0, "conductor": "Bison", "towers": 520, "commissioned": 1983, "builder": "", "notes": "Steel lattice, Guyed"},
     {"id": "kabwe_lua1", "name": "Kabwe - Luano 1", "voltage_kv": 330, "length_km": 251.0, "conductor": "Bison", "towers": 565, "commissioned": 1960, "builder": "", "notes": ""},
     {"id": "kabwe_lua2", "name": "Kabwe - Luano 2", "voltage_kv": 330, "length_km": 251.0, "conductor": "Bison", "towers": 565, "commissioned": 1960, "builder": "", "notes": "Steel lattice, Guyed"},
-    {"id": "kabwe_pen", "name": "Kabwe - Pensulo", "voltage_kv": 330, "length_km": 298.0, "conductor": "Bison", "towers": 664, "commissioned": 1960, "builder": "", "notes": ""},
+    {"id": "kabwe_pen", "name": "Kabwe - Pensulo", "voltage_kv": 330, "length_km": 298.0, "conductor": "Bison", "towers": 664, "commissioned": 1960, "builder": "", "notes": "", "static_rating_a": 800},
     {"id": "pen_kas",  "name": "Pensulo - Kasama", "voltage_kv": 330, "length_km": 382.0, "conductor": "Bison", "towers": 0,   "commissioned": 2015, "builder": "TBEA", "notes": ""},
     {"id": "pen_mso",  "name": "Pensulo - Msoro", "voltage_kv": 330, "length_km": 204.0, "conductor": "Bison", "towers": 0,   "commissioned": 2015, "builder": "TBEA", "notes": ""},
     {"id": "mso_chip", "name": "Msoro - Chipata West", "voltage_kv": 330, "length_km": 74.0, "conductor": "Bison", "towers": 0,   "commissioned": 2015, "builder": "TBEA", "notes": ""},
@@ -365,7 +365,7 @@ def builds_twin(line_: dict, engine=None, span_m: float = None):
         alpha=0.004,
         max_temp=spec["max_temp"],
         emissivity=0.5,
-        static_rating=spec["ampacity"],
+        static_rating=line_.get("static_rating_a") or spec["ampacity"],
         span_length=span,
         diameter_m=spec["dia_mm"] / 1000.0,
     )

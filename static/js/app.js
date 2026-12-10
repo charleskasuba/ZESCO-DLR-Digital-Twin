@@ -675,7 +675,8 @@ async function loadAll() {
     state.events = events;
     state.forecast = forecast;
     state.ai.site = site;
-    state.activeRating = health.twin && health.twin.static_rating_a;
+    state.activeRating =
+      health.twin && (health.twin.line_static_rating_a || health.twin.static_rating_a);
     applySimLineLimits(health.twin);
 
     if (site && site.openinframap_url) {
