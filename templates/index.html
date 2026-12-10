@@ -60,7 +60,7 @@
             <span class="metric-label">Line Current</span>
             <span class="metric-value" id="mCurrent">-- A</span>
             <span class="metric-sub" id="mCurrentSub">no data</span>
-            <div class="load-bar" title="Load vs the 800 A relay trip limit">
+            <div class="load-bar" title="Load vs the 12 A relay trip limit">
               <div class="load-bar-fill good" id="loadBarFill"></div>
               <span class="load-bar-limit"></span>
             </div>
@@ -88,6 +88,14 @@
             <span class="metric-label">Conductor Temp</span>
             <span class="metric-value" id="mTemp">-- &deg;C</span>
             <span class="metric-sub" id="mTempSub">max 75 &deg;C</span>
+          </div>
+        </div>
+        <div class="card metric">
+          <div class="metric-icon icon-ambient"><i class="fa-solid fa-temperature-half"></i></div>
+          <div class="metric-body">
+            <span class="metric-label">Ambient Temp</span>
+            <span class="metric-value" id="mAmbient">-- &deg;C</span>
+            <span class="metric-sub" id="mAmbientSub">from ESP32 DHT22</span>
           </div>
         </div>
         <div class="card metric">
@@ -345,11 +353,12 @@
           <div class="line-meta-row"><span>Device</span><b id="devDeviceId">--</b></div>
           <div class="line-meta-row"><span>Last reading</span><b id="devLastSeen">--</b></div>
           <div class="line-meta-row"><span>Voltage</span><b id="devVoltage">--</b></div>
+          <div class="line-meta-row"><span>Ambient temp</span><b id="devAmbient">--</b></div>
           <div class="line-meta-row"><span>Humidity</span><b id="devHumidity">--</b></div>
           <div class="line-meta-row"><span>Active power</span><b id="devPower">--</b></div>
           <div class="line-meta-row"><span>Energy</span><b id="devEnergy">--</b></div>
           <div class="line-meta-row"><span>Power factor</span><b id="devPf">--</b></div>
-          <div class="line-meta-row"><span>Trip limit</span><b id="devTripLimit">800 A</b></div>
+          <div class="line-meta-row"><span>Trip limit</span><b id="devTripLimit">12 A</b></div>
           <div class="line-meta-row"><span>Relay</span><b id="devRelay">--</b></div>
         </div>
         <p class="hint">

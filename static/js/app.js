@@ -6,7 +6,7 @@ const REFRESH_MS = 3000;
 // Prototype (benchtop) limits - keep in sync with prototype_limits.py
 const LIMITS = {
   staticA: 12.0,
-  tripA: 800.0,
+  tripA: 12.0,
   warnA: 10.0,
   tempWarn: 50.0,
   tempPrealarm: 65.0,
@@ -61,6 +61,8 @@ const els = {
   mDynamicSub: document.getElementById("mDynamicSub"),
   mTemp: document.getElementById("mTemp"),
   mTempSub: document.getElementById("mTempSub"),
+  mAmbient: document.getElementById("mAmbient"),
+  mAmbientSub: document.getElementById("mAmbientSub"),
   mHumidity: document.getElementById("mHumidity"),
   mHumiditySub: document.getElementById("mHumiditySub"),
   mSag: document.getElementById("mSag"),
@@ -76,6 +78,7 @@ const els = {
   devDeviceId: document.getElementById("devDeviceId"),
   devLastSeen: document.getElementById("devLastSeen"),
   devVoltage: document.getElementById("devVoltage"),
+  devAmbient: document.getElementById("devAmbient"),
   devHumidity: document.getElementById("devHumidity"),
   devPower: document.getElementById("devPower"),
   devEnergy: document.getElementById("devEnergy"),
@@ -544,6 +547,16 @@ function renderMetrics(rec, online = true) {
     "metric-sub " +
     (temp >= LIMITS.tempPrealarm ? "accent-bad" : temp >= LIMITS.tempWarn ? "accent-warn" : "");
 
+  const ambient = rec.ambient_temp == null ? null : Number(rec.ambient_temp);
+  if (els.mAmbient) {
+    els.mAmbient.textContent =
+      ambient != null && isFinite(ambient) ? ambient.toFixed(1) + " deg C" : "-- deg C";
+  }
+  if (els.mAmbientSub) {
+    els.mAmbientSub.textContent =
+      ambient != null && isFinite(ambient) ? "from ESP32 DHT22" : "waiting for sensor";
+  }
+
   const humidity = rec.humidity == null ? null : Number(rec.humidity);
   if (els.mHumidity) {
     els.mHumidity.textContent =
@@ -627,6 +640,8 @@ function renderDeviceStatus(status) {
     : "never";
 
   els.devVoltage.textContent = rec.voltage_v != null ? Number(rec.voltage_v).toFixed(1) + " V" : "--";
+  els.devAmbient.textContent =
+    rec.ambient_temp != null ? Number(rec.ambient_temp).toFixed(1) + " deg C" : "--";
   els.devHumidity.textContent = rec.humidity != null ? Number(rec.humidity).toFixed(1) + " %" : "--";
   els.devPower.textContent = rec.power_w != null ? Number(rec.power_w).toFixed(1) + " W" : "--";
   els.devEnergy.textContent = rec.energy_kwh != null ? Number(rec.energy_kwh).toFixed(3) + " kWh" : "--";

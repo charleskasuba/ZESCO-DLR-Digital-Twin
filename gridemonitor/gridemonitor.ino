@@ -11,7 +11,7 @@
 // ---------------------------------------------------------------------------
 // Wi-Fi & Backend Configuration
 // ---------------------------------------------------------------------------
-const char* WIFI_SSID  = "Redmi Note 9 ";
+const char* WIFI_SSID  = "Redmi Note 9";
 const char* WIFI_PASS  = "11111111";
 const char* SERVER_URL = "https://zesco-dlr-digital-twin.onrender.com";
 
@@ -29,7 +29,7 @@ const int DHT_PIN = 4;
 
 const int DS18B20_PIN = 18;
 
-const int TRIG_PIN = 36;
+const int TRIG_PIN = 13;
 const int ECHO_PIN = 35;
 
 const int RELAY_PIN = 27;
@@ -46,8 +46,8 @@ const float SAG_CRIT_M       = 0.14f; // > 0.14 m -> CRIT
 const float CLEARANCE_WARN_M = 0.32f; // < 0.32 m -> WARN
 const float CLEARANCE_CRIT_M = 0.26f; // < 0.26 m -> CRIT
 
-const float OVERCURRENT_TRIP_A  = 15.0f;
-const float OVERCURRENT_RESET_A = 12.0f;
+const float OVERCURRENT_TRIP_A  = 12.0f;
+const float OVERCURRENT_RESET_A = 10.0f;
 
 const float STATIC_LIMIT_A  = 12.0f;
 const float CURRENT_WARN_A  = 10.0f;
